@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.11.29.1
+
+- Proxmox VE script: picks the Debian 13 template for the host's CPU (it chose an arm64 template on x86 hosts, so
+  the container did not start), prefers local-lvm/local-zfs, removes a container that fails to start
+
 ## 2026.11.28.2
 
 - New: install script for Proxmox VE (`proxmox/papigator.sh` creates a Debian 13 container) and for plain Debian 13

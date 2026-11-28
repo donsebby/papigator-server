@@ -11,7 +11,7 @@
 #   CT_CORES     CPU cores                       (2)
 #   CT_MEMORY    RAM in MB                       (2048 – OCR of large scans needs it)
 #   CT_DISK      disk size in GB                 (16 – documents live here, grow it later if needed)
-#   CT_STORAGE   storage for the disk            (first active storage that holds containers)
+#   CT_STORAGE   storage for the disk            (local-lvm or local-zfs, else the first one for containers)
 #   CT_TEMPLATE_STORAGE  storage for templates   (local)
 #   CT_BRIDGE    network bridge                  (vmbr0)
 #   CT_NET       IPv4 setting for net0           (ip=dhcp)
@@ -38,7 +38,9 @@ CT_TEMPLATE_STORAGE=${CT_TEMPLATE_STORAGE:-local}
 CT_BRIDGE=${CT_BRIDGE:-vmbr0}
 CT_NET=${CT_NET:-ip=dhcp}
 if [ -z "${CT_STORAGE:-}" ]; then
-  CT_STORAGE=$(pvesm status --content rootdir 2>/dev/null | awk 'NR>1 && $3=="active" {print $1; exit}')
+  # the usual default storages first, otherwise the first active one that holds containers
+  CT_STORAGE=$(pvesm status --content rootdir 2>/dev/null | awk 'NR>1 && $3=="active" {print $1}' \
+               | awk '{p = ($1=="local-lvm" || $1=="local-zfs") ? 0 : 1; print p, NR, $1}' | sort -n | awk '{print $3; exit}')
 fi
 [ -n "$CT_STORAGE" ] || die "no storage for containers found – set CT_STORAGE"
 pct status "$CT_ID" >/dev/null 2>&1 && die "container $CT_ID already exists – set CT_ID"
@@ -48,10 +50,12 @@ INSTALLER=$(mktemp)
 trap 'rm -f "$INSTALLER"' EXIT
 curl -fsSL "$RAW/install.sh" -o "$INSTALLER" || die "could not download $RAW/install.sh"
 
-say "Looking up the Debian 13 template …"
+# Template for this host's CPU: the index also lists arm64 builds, and "arm64" sorts after "amd64"
+ARCH=$(dpkg --print-architecture)
+say "Looking up the Debian 13 template ($ARCH) …"
 pveam update >/dev/null 2>&1 || true
-TEMPLATE=$(pveam available --section system | awk '{print $2}' | grep '^debian-13-standard_' | sort -V | tail -1)
-[ -n "$TEMPLATE" ] || die "no Debian 13 template offered by pveam"
+TEMPLATE=$(pveam available --section system | awk '{print $2}' | grep "^debian-13-standard_.*_${ARCH}\.tar" | sort -V | tail -1)
+[ -n "$TEMPLATE" ] || die "no Debian 13 template for $ARCH offered by pveam"
 
 cat <<EOF
 
@@ -80,9 +84,15 @@ pct create "$CT_ID" "$CT_TEMPLATE_STORAGE:vztmpl/$TEMPLATE" \
   --hostname "$CT_HOSTNAME" --cores "$CT_CORES" --memory "$CT_MEMORY" --swap 512 \
   --rootfs "$CT_STORAGE:$CT_DISK" \
   --net0 "name=eth0,bridge=$CT_BRIDGE,$CT_NET" \
-  --unprivileged 1 --features nesting=1 --onboot 1 --ostype debian --timezone host \
+  --arch "$ARCH" --unprivileged 1 --features nesting=1 --onboot 1 --ostype debian --timezone host \
   --tags papigator --description "Papigator – https://github.com/donsebby/papigator-server" >/dev/null
-pct start "$CT_ID"
+if ! pct start "$CT_ID"; then
+  # nothing is in the new container yet – remove it so a second attempt starts clean
+  pct destroy "$CT_ID" --purge >/dev/null 2>&1 || true
+  die "container $CT_ID did not start and was removed again"
+fi
+# from here on the container stays on failure (to look inside); this says how to remove it
+trap 'rc=$?; rm -f "$INSTALLER"; if [ $rc != 0 ]; then echo "Remove the unfinished container with: pct stop $CT_ID; pct destroy $CT_ID --purge" >&2; fi' EXIT
 
 say "Waiting for the network …"
 for _ in $(seq 1 60); do
