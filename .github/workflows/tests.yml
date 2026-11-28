@@ -37,3 +37,14 @@ jobs:
       - run: pip install -r requirements-e2e.txt
       - run: python -m playwright install chromium
       - run: python -m pytest e2e
+
+  # proxmox/install.sh on a fresh Debian 13, as in a Proxmox VE container: install, update, server answers
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash ci/installer-check.sh

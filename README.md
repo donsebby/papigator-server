@@ -341,9 +341,15 @@ stays in your network (use a VPN to reach it from outside).
   last admin has to make someone else admin first.
 - Passwords are stored with bcrypt; session and link tokens only as SHA-256 hashes; sessions expire
   after 90 days without use and can be revoked per device.
-- `GET /ping` needs no login and only reveals whether the first-run setup is pending. All other API
+- `GET /ping` needs no login and only reveals the version and whether the first-run setup is pending. All other API
   endpoints, including `/health`, require a login. The interactive API docs (`/docs`, `/redoc`,
   `/openapi.json`) are off unless you set `PAPIGATOR_API_DOCS=1`.
+- Papigator is made for one family or household on a server. Accounts don't see each other's documents unless
+  shared, but a few things are shared across the server on purpose: display names and profile pictures (needed
+  for sharing), and tag/folder names – someone who creates a tag with exactly the name of another person's hidden
+  tag only learns that such a tag exists, nothing about its documents. Backups keep deleted documents until the
+  backup itself expires (by default up to 8 weeks). For people who shouldn't know anything about each other, run separate
+  servers.
 
 ## Running without Docker
 
@@ -361,6 +367,23 @@ PAPIGATOR_DATA=/var/lib/papigator PAPIGATOR_SECRET_KEY=… \
 ```
 
 Run both under a process manager of your choice (e.g. two systemd units).
+
+### Debian 13 or a Proxmox VE container (script)
+
+`proxmox/install.sh` does the steps above on Debian 13 (bare metal, VM or LXC): system packages, a
+`papigator` service user, the latest release in `/opt/papigator`, data in `/var/lib/papigator`, backups in
+`/var/backups/papigator`, a generated `/etc/papigator.env` and the systemd units `papigator` (port 8000) and
+`papigator-share` (port 8001, off until you enable it). Run it again – or `papigator-update` – to update.
+
+On a **Proxmox VE** host, `proxmox/papigator.sh` creates an unprivileged Debian 13 container (2 cores, 2 GB RAM,
+16 GB disk, DHCP – change with `CT_*` variables, see the top of the script), runs the installer inside and
+prints the address and the setup token. It asks once before creating anything. As root on the host:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/donsebby/papigator-server/main/proxmox/papigator.sh)"
+```
+
+Update later with `pct exec <ID> -- papigator-update`.
 
 Tests: `pip install -r requirements-dev.txt && python -m pytest` (browser tests:
 `pip install -r requirements-e2e.txt && python -m playwright install chromium && python -m pytest e2e`).

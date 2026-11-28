@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.11.28.2
+
+- New: install script for Proxmox VE (`proxmox/papigator.sh` creates a Debian 13 container) and for plain Debian 13
+  without Docker (`proxmox/install.sh`, run again to update) – see the README
+- README: what a family server shares on purpose (display names, tag and folder names, backup retention)
+
 ## 2026.11.28.1
 
 - Customize “Today” per account: hide any section, e.g. the emergency folder (web: Settings → Customize Today)
