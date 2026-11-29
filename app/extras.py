@@ -496,21 +496,34 @@ def _eur(v) -> str:
     return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".") if v is not None else ""
 
 
-def build_tag_export(con, owners: list[int], tag_id: int) -> tuple[Path, str]:
+def _rel_path(tree, tid: int, roots: set[int], root_name: str) -> list[str]:
+    """Weg vom exportierten Ordner bis zum Tag – auch wenn gleichnamige Ordner verschiedener Bestände unterschiedlich
+    tief liegen (Tags je Bestand)."""
+    names, seen = [], set()
+    while tid is not None and tid in tree and tid not in roots and tid not in seen:
+        seen.add(tid)
+        names.append(tree[tid][0])
+        tid = tree[tid][1]
+    return [root_name, *names[::-1]]
+
+
+def build_tag_export(con, owners: list[int], tag_id: int, same: list[int] | None = None) -> tuple[Path, str]:
     """ZIP für einen Tag/Ordner: Struktur entsteht erst hier, aus den übrigen Tags der Dokumente.
 
     <Tag>/[Unterordner/]<anderer Tag oder „Sonstiges“>/[Jahr/]JJJJ-MM-TT Titel.pdf, dazu Inhaltsverzeichnis
     als PDF und CSV. Hat ein Dokument mehrere andere Tags, liegt es in jedem dieser Ordner – wer das Paket
     bekommt, soll lieber doppelt finden als gar nicht. Das Jahr kommt nur dazu, wo ein Ordner mehrere Jahre hat.
     Gibt (ZIP-Datei, Name des Tags) zurück; ValueError, wenn nichts darin liegt."""
-    from .folders import _safe as safe_name, path_of, tag_tree
+    from .folders import _safe as safe_name, tag_tree
     from .mail import text_to_pdf
 
     tree = tag_tree(con)
     if tag_id not in tree:
         raise ValueError("Ordner nicht gefunden")
     root = tree[tag_id][0]
-    subtree, todo = {tag_id}, [tag_id]
+    # Tags je Bestand: `same` = gleichnamige Tags anderer sichtbarer Bestände, ihre Unterordner gehören mit dazu
+    subtree = {tag_id, *(i for i in (same or []) if i in tree)}
+    todo = list(subtree)
     while todo:                                    # Unterordner einsammeln
         cur = todo.pop()
         for tid, (_, parent) in tree.items():
@@ -520,7 +533,7 @@ def build_tag_export(con, owners: list[int], tag_id: int) -> tuple[Path, str]:
     p = tree[tag_id][1]
     while p is not None and p in tree and p not in ancestors:
         ancestors.add(p); p = tree[p][1]
-    root_depth = len(path_of(tree, tag_id))
+    roots = {tag_id, *(i for i in (same or []) if i in tree)}
 
     marks, smarks = ",".join("?" * len(owners)) or "NULL", ",".join("?" * len(subtree))
     rows = con.execute(
@@ -535,7 +548,7 @@ def build_tag_export(con, owners: list[int], tag_id: int) -> tuple[Path, str]:
         tids = [t[0] for t in con.execute("SELECT tag_id FROM document_tags WHERE document_id=?", (r["id"],))]
         inside = [t for t in tids if t in subtree]
         # tiefste Orte innerhalb des Ordners (ein Tag, der Vorfahre eines anderen ist, zählt nicht extra)
-        paths = [path_of(tree, t)[root_depth - 1:] for t in inside]
+        paths = [_rel_path(tree, t, roots, root) for t in inside]
         paths = [p for p in paths if not any(len(q) > len(p) and q[:len(p)] == p for q in paths)] or [[root]]
         others = sorted({tree[t][0] for t in tids if t not in subtree and t not in ancestors and t in tree},
                         key=str.lower) or ["Sonstiges"]

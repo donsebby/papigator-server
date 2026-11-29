@@ -80,7 +80,7 @@ def list_persons(user: User = Depends(current_user)):
 
 def _own_or_unused(con, tag, visible: list[int], me: int) -> bool:
     """Ordner angelegt von mir/einem sichtbaren Bestand, an einem sichtbaren Dokument oder noch ganz unbenutzt."""
-    if tag["created_by"] in visible:
+    if tag["owner_id"] == me or tag["created_by"] in visible:
         return True
     marks = _marks(visible)
     if con.execute(f"SELECT 1 FROM document_tags dt JOIN documents d ON d.id=dt.document_id "
@@ -99,7 +99,13 @@ def create_person(body: PersonIn, user: User = Depends(current_user)):
         raise HTTPException(400, "Erst einen Nutzer anlegen")
     name = _clean_name(body.name)
     with connect() as con:
-        t = con.execute("SELECT * FROM tags WHERE name=?", (name,)).fetchone()
+        # Tags je Bestand: eigener Tag, sonst eine Person gleichen Namens, die ein sichtbarer Nutzer führt (Kinder teilt
+        # sich die Familie), sonst ein gemeinsamer Ordner – fremde Bestände werden nicht mehr durchsucht
+        visible = auth.visible_owner_ids(con, user, "all")
+        t = con.execute(
+            f"SELECT * FROM tags WHERE name=? COLLATE NOCASE AND (owner_id IS ? OR owner_id IS NULL OR (kind='person' AND "
+            f"EXISTS (SELECT 1 FROM persons p WHERE p.tag_id=tags.id AND p.user_id IN ({_marks(visible)})))) "
+            f"ORDER BY owner_id IS NOT ?, owner_id IS NULL, id LIMIT 1", (name, user.id, *visible, user.id)).fetchone()
         if t and t["kind"] == "emergency":
             raise HTTPException(400, "Dieser Name ist für die Notfallmappe reserviert")
         if t:
@@ -114,7 +120,8 @@ def create_person(body: PersonIn, user: User = Depends(current_user)):
             if _own_or_unused(con, t, auth.visible_owner_ids(con, user, "all"), user.id):
                 con.execute("UPDATE tags SET kind='person' WHERE id=? AND kind IS NULL", (tag_id,))
         else:
-            tag_id = con.execute("INSERT INTO tags(name, created_by, kind) VALUES (?,?, 'person')", (name, user.id)).lastrowid
+            tag_id = con.execute("INSERT INTO tags(name, created_by, kind, owner_id) VALUES (?,?, 'person', ?)",
+                                 (name, user.id, user.id)).lastrowid
         con.execute("INSERT OR IGNORE INTO persons(tag_id, user_id) VALUES (?,?)", (tag_id, user.id))
         pattern = con.execute("SELECT name FROM tags WHERE id=?", (tag_id,)).fetchone()["name"]
         tagged = 0
@@ -160,7 +167,7 @@ def emergency_tag(con, create: bool = False, user: Optional[User] = None) -> Opt
     r = con.execute("SELECT id FROM tags WHERE kind='emergency' ORDER BY id LIMIT 1").fetchone()
     if r:
         return r["id"]
-    r = con.execute("SELECT id, kind FROM tags WHERE name=?", (EMERGENCY_NAME,)).fetchone()
+    r = con.execute("SELECT id, kind FROM tags WHERE name=? COLLATE NOCASE AND owner_id IS NULL", (EMERGENCY_NAME,)).fetchone()
     if r and r["kind"] is None:
         con.execute("UPDATE tags SET kind='emergency' WHERE id=?", (r["id"],))
         return r["id"]

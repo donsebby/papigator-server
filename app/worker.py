@@ -111,7 +111,11 @@ def tag_names_for(con, doc_id: int) -> list[str]:
     from . import auth, folders
     r = con.execute("SELECT owner_id FROM documents WHERE id=?", (doc_id,)).fetchone()
     hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, auth.User(r[0], "", "", False, False), "all")) if r else set()
-    return [t["name"] for t in con.execute("SELECT id, name FROM tags ORDER BY name") if t["id"] not in hidden]
+    names: dict[str, str] = {}   # Tags je Bestand: gleichnamige Tags mehrerer Bestände nur einmal in den Prompt
+    for t in con.execute("SELECT id, name FROM tags ORDER BY owner_id IS NOT ?, name, id", (r[0] if r else None,)):
+        if t["id"] not in hidden:
+            names.setdefault(t["name"].lower(), t["name"])
+    return sorted(names.values(), key=str.lower)
 
 
 def llm_one(doc_id: int) -> bool:

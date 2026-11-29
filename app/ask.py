@@ -492,23 +492,28 @@ def _tag_facts(owner_ids: list[int], question: str, span) -> str:
     marks = ",".join("?" * len(owner_ids))
     lines = []
     with connect() as con:
-        tags = con.execute(f"SELECT id, name FROM tags WHERE lower(name) IN ({','.join('?' * len(forms))}) ORDER BY name",
-                           sorted(forms)).fetchall()
-        for t in tags[:3]:
+        # Tags je Bestand: gleichnamige Tags verschiedener Bestände zählen als ein Schlagwort (nur sichtbare Bestände
+        # zählen ohnehin, die Dokumente sind auf owner_ids begrenzt)
+        groups: dict[str, dict] = {}
+        for r in con.execute(f"SELECT id, name FROM tags WHERE lower(name) IN ({','.join('?' * len(forms))}) ORDER BY name, id",
+                             sorted(forms)):
+            groups.setdefault(r["name"].lower(), {"name": r["name"], "ids": []})["ids"].append(r["id"])
+        for t in list(groups.values())[:3]:
+            tmarks = ",".join("?" * len(t["ids"]))
             where, args = "", []
             if span:
                 where, args = " AND d.document_date BETWEEN ? AND ?", [span[0].isoformat(), span[1].isoformat()]
             rows = con.execute(
                 f"SELECT substr(document_date,1,4) AS y, sender, SUM(CASE WHEN {_SQL_OUT} THEN amount END) AS spent, "
                 f"SUM(CASE WHEN {_SQL_IN} THEN amount END) AS received FROM ("
-                f"  SELECT d.* FROM documents d JOIN document_tags dt ON dt.document_id = d.id WHERE dt.tag_id = ? "
+                f"  SELECT DISTINCT d.* FROM documents d JOIN document_tags dt ON dt.document_id = d.id WHERE dt.tag_id IN ({tmarks}) "
                 f"  AND d.deleted_at IS NULL AND d.ext_pending=0 AND d.document_date IS NOT NULL AND d.amount IS NOT NULL "
                 # Jahresabrechnungen nicht: ihr Betrag ist Nachzahlung oder Guthaben, nicht, was es gekostet hat
                 f"  AND coalesce(d.doc_kind, '') != 'abrechnung' "
                 f"  AND d.owner_id IN ({marks}){where} "
                 # Zweitscan = gleicher Tag, Betrag, Absender – zwei Versicherer mit je 120 € am 1.1. sind zwei Posten (27.11.2026)
                 f"  GROUP BY d.document_date, d.amount, d.direction, d.doc_kind, lower(trim(coalesce(d.sender, ''))), d.currency) "
-                f"GROUP BY y, sender ORDER BY y, sender", (t["id"], *owner_ids, *args)).fetchall()
+                f"GROUP BY y, sender ORDER BY y, sender", (*t["ids"], *owner_ids, *args)).fetchall()
             years: dict[str, list] = {}
             for r in rows:
                 if r["spent"] or r["received"]:

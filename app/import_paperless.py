@@ -332,7 +332,7 @@ def run(src: _Source, username: str, dry_run: bool = False) -> dict:
             with connect() as con:
                 for path in tag_paths:
                     if path:
-                        leaf = ensure_path(con, path)
+                        leaf = ensure_path(con, path, user.id)
                         if leaf:
                             tags.append(leaf)
             sender = plan.correspondents.get(f.get("correspondent")) or None

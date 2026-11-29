@@ -80,10 +80,16 @@ CREATE TABLE IF NOT EXISTS documents (
     due_day       INTEGER                    -- Wunschtag einer Wiederholung, wenn am Monatsende gekürzt (31 → 28.02.)
 );
 
+-- Tags je Bestand (29.11.2026): owner_id = Bestand (NULL = gemeinsam, z. B. Ablagestruktur der Admins, Notfallmappe),
+-- eindeutig je (Bestand, Name) über den Index tags_owner_name (app/tagmigrate.py, auch für ältere Datenbanken)
 CREATE TABLE IF NOT EXISTS tags (
-    id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    name  TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    color TEXT
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    color      TEXT,
+    parent_id  INTEGER REFERENCES tags(id) ON DELETE SET NULL,
+    created_by INTEGER,
+    kind       TEXT,
+    owner_id   INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS document_tags (
@@ -502,6 +508,12 @@ CREATE INDEX IF NOT EXISTS idx_demo_uploads ON demo_uploads(user_id, at);
         _trigram = setup_trigram(con)
         con.execute("CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id)")
+    # Tags je Bestand (29.11.2026): eigene Verbindung, weil die Tabelle mit abgeschalteten Fremdschlüsseln neu aufgebaut wird
+    from . import tagmigrate
+    tagmigrate.migrate(DB_PATH)
+    with sqlite3.connect(DB_PATH) as con:
+        con.execute(tagmigrate.UNIQUE_INDEX)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_tags_owner ON tags(owner_id)")
 
 
 def add_parent_tags(con) -> int:

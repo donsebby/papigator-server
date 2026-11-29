@@ -215,9 +215,13 @@ def list_rules(lang: str = "de", user: User = Depends(current_user)):
     """Vorgaben (zum Anzeigen) und eigene Einstellungen pro Ordner (nur sichtbare Ordner)."""
     with connect() as con:
         hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all")) if user.id else set()
-        custom = [{"tag_id": r["tag_id"], "tag": r["name"], "years": r["years"]} for r in con.execute(
-            "SELECT r.tag_id, r.years, t.name FROM retention r JOIN tags t ON t.id=r.tag_id ORDER BY t.name COLLATE NOCASE")
-            if r["tag_id"] not in hidden]
+        custom, seen = [], set()
+        for r in con.execute("SELECT r.tag_id, r.years, t.name FROM retention r JOIN tags t ON t.id=r.tag_id "
+                             "ORDER BY t.name COLLATE NOCASE, t.owner_id IS NOT ?, t.id", (user.id or None,)):
+            # Tags je Bestand: gleichnamige Ordner als ein Eintrag
+            if r["tag_id"] not in hidden and r["name"].lower() not in seen:
+                seen.add(r["name"].lower())
+                custom.append({"tag_id": r["tag_id"], "tag": r["name"], "years": r["years"]})
     en = lang.lower().startswith("en")
     defaults = [{"key": k, "label": _t(label, en), "years": y, "basis": _t(basis, en), "words": words}
                 for k, label, y, words, basis in DEFAULTS]
@@ -235,17 +239,22 @@ def set_rule(body: RetentionIn, admin: User = Depends(require_admin)):
     if body.years is not None and not (1 <= body.years <= 100):
         raise HTTPException(400, "Frist zwischen 1 und 100 Jahren – oder leer für „nie vorschlagen“")
     with connect() as con:
-        t = con.execute("SELECT id, name FROM tags WHERE name=?", (body.tag.strip(),)).fetchone()
         hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, admin, "all")) if admin.id else set()
-        if not t or t["id"] in hidden:
+        # Tags je Bestand: die Frist gilt für alle gleichnamigen Ordner, die der Admin sieht
+        group = [t for t in con.execute("SELECT id, name FROM tags WHERE name=? COLLATE NOCASE ORDER BY owner_id IS NOT ?, id",
+                                        (body.tag.strip(), admin.id or None)) if t["id"] not in hidden]
+        if not group:
             raise HTTPException(404, "Ordner nicht gefunden")
-        con.execute("INSERT INTO retention(tag_id, years) VALUES (?,?) ON CONFLICT(tag_id) DO UPDATE SET years=excluded.years",
-                    (t["id"], body.years))
-        return {"tag_id": t["id"], "tag": t["name"], "years": body.years}
+        for t in group:
+            con.execute("INSERT INTO retention(tag_id, years) VALUES (?,?) ON CONFLICT(tag_id) DO UPDATE SET years=excluded.years",
+                        (t["id"], body.years))
+        return {"tag_id": group[0]["id"], "tag": group[0]["name"], "years": body.years}
 
 
 @router.delete("/cleanup/rules/{tag_id}", status_code=204)
 def reset_rule(tag_id: int, admin: User = Depends(require_admin)):
     """Eigene Einstellung entfernen – dann gilt wieder die Vorgabe."""
     with connect() as con:
-        con.execute("DELETE FROM retention WHERE tag_id=?", (tag_id,))
+        from . import tagstore
+        for tid in tagstore.group_ids(con, tag_id, auth.visible_owner_ids(con, admin, "all") if admin.id else None):
+            con.execute("DELETE FROM retention WHERE tag_id=?", (tid,))

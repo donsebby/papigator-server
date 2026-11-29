@@ -165,14 +165,15 @@ def test_recognition_language_setting_is_saved(page):
     page.locator("#settings summary", has_text="KI-Erkennung").first.click()
     expect(page.locator("#s-llm-lang")).to_have_value("de")
     page.select_option("#s-llm-lang", "en")
-    page.click("#s-ai-save")
+    # Auf die Antwort des Speicherns selbst warten (in der öffentlichen CI reichten 2 s Nachfragen einmal nicht,
+    # 29.11.2026) – und bei einem Fehler zeigen, was der Server sagt
+    with page.expect_response(lambda r: r.url.endswith("/settings") and r.request.method == "PATCH",
+                              timeout=15000) as resp:
+        page.click("#s-ai-save")
+    assert resp.value.status == 200, f"PATCH /settings: {resp.value.status} {resp.value.text()[:300]}"
     expect(page.locator("#toast")).to_be_visible()
-    for _ in range(20):
-        if page.evaluate("fetch('/settings').then((r) => r.json()).then((s) => s.llm_language)") == "en":
-            break
-        page.wait_for_timeout(100)
-    else:
-        raise AssertionError("llm_language nicht gespeichert")
+    lang = page.evaluate("fetch('/settings').then((r) => r.json()).then((s) => s.llm_language)")
+    assert lang == "en", f"llm_language nicht gespeichert ({lang!r})"
     page.evaluate("""fetch('/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                                          body: JSON.stringify({ llm_language: 'de' }) })""")
 

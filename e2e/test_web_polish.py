@@ -72,9 +72,19 @@ def test_keyboard_opens_card_with_enter_and_space(page):
     page.go_back()
     shown(page, "#main")
     hidden(page, "#detail")
-    page.locator(".card", has_text="Arztbrief").focus()
-    page.keyboard.press(" ")
-    shown(page, "#detail")
+    # Nach dem Zurück zeichnet die Liste die Karten neu – ein Fokus davor kann ins Leere gehen (CI 29.11.2026).
+    # Deshalb auf den Fokus warten und notfalls noch einmal fokussieren.
+    second = page.locator(".card", has_text="Arztbrief")
+    for attempt in range(3):
+        second.focus()
+        expect(second).to_be_focused()
+        page.keyboard.press(" ")
+        try:
+            expect(page.locator("#detail")).to_be_visible(timeout=3000)
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
     expect(page.locator("#m-title")).to_have_value("Arztbrief")
     page.go_back()
     shown(page, "#main")

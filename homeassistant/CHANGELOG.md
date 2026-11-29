@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.11.29.2
+
+- Tags belong to each account's archive now: the same tag name in two archives is two tags, lists still show one
+  entry per name (for shared archives), and nobody can learn tag or folder names of archives they cannot see. Tagging
+  a partner's document creates the tag in the partner's archive. Existing data is converted once on start (checked:
+  everyone sees exactly the same tags and folders as before)
+- Proxmox/Debian install script: no locale warnings during installation
+
 ## 2026.11.29.1
 
 - Proxmox VE script: picks the Debian 13 template for the host's CPU (it chose an arm64 template on x86 hosts, so

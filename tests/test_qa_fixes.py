@@ -85,7 +85,8 @@ def test_hidden_folders_stay_hidden(admin, make_user):
     kim.delete(f"/persons/{gid}")
     # POST /tags verrät nicht, wem der Ordner gehört
     r = kim.post("/tags", json={"name": "Gehalt"}).json()
-    assert r["created_by"] is None
+    # Tags je Bestand (29.11.2026): kim bekommt einen eigenen Tag, nicht Alex' (vorher: Alex' Tag ohne Ersteller)
+    assert r["id"] != gid and r["created_by"] == kim.id
     # Export: gleiche Meldung für „gibt es nicht“ und „fremd“
     a = kim.get("/export/tag.zip", params={"tag": "Gehalt"})
     b = kim.get("/export/tag.zip", params={"tag": "GibtEsNicht"})

@@ -7,6 +7,7 @@ import mimetypes
 import re
 import zipfile
 import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 
 import threading
 
-from . import logredact  # noqa: F401  – Tokens und Suchanfragen nicht ins Zugriffs-Log
+from . import tagstore, logredact  # noqa: F401  – Tokens und Suchanfragen nicht ins Zugriffs-Log
 from . import ask as askmod, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, worker
 from .auth import User, current_user, require_admin
 from .db import connect, refresh_parent_tags, get_setting, init_db, search_where, set_setting
@@ -171,16 +172,10 @@ def get_doc(con, doc_id: int, user: User, edit: bool = False):
 
 
 def set_tags(con, doc_id: int, names: list[str], source: str = "user") -> None:
+    """Namen an ein Dokument hängen – aufgelöst im Bestand des Dokuments (tagstore.resolve: eigener Tag, sonst
+    gemeinsamer, sonst neu beim Besitzer des Dokuments, auch wenn ein Partner taggt)."""
     for name in names:
-        name = name.strip()
-        if name:
-            con.execute("INSERT OR IGNORE INTO tags(name, created_by) "
-                        "VALUES (?, (SELECT owner_id FROM documents WHERE id=?))", (name, doc_id))
-            tid = con.execute("SELECT id FROM tags WHERE name=?", (name,)).fetchone()["id"]
-            con.execute("INSERT OR IGNORE INTO document_tags VALUES (?,?,?)", (doc_id, tid, source))
-            # War der Tag schon als Oberordner automatisch da, gilt er jetzt als selbst gesetzt
-            con.execute("UPDATE document_tags SET source=? WHERE document_id=? AND tag_id=? AND source='parent'",
-                        (source, doc_id, tid))
+        tagstore.tag_doc(con, doc_id, name, source)
 
 
 # ---------- Auth ----------
@@ -422,7 +417,7 @@ def _remove_user(con, user_id: int) -> list[int]:
     Fremdschlüssel). Fristen anderer, für die es zuständig war, gelten wieder für alle. → Dokument-IDs (Dateien)."""
     ids = [r["id"] for r in con.execute("SELECT id FROM documents WHERE owner_id=?", (user_id,))]
     persons = [r[0] for r in con.execute("SELECT tag_id FROM persons WHERE user_id=?", (user_id,))]
-    own_tags = [r[0] for r in con.execute("SELECT id FROM tags WHERE created_by=?", (user_id,))]
+    own_tags = [r[0] for r in con.execute("SELECT id FROM tags WHERE created_by=? OR owner_id=?", (user_id, user_id))]
     con.execute("UPDATE documents SET due_assignee=NULL WHERE due_assignee=?", (user_id,))
     con.execute("DELETE FROM users WHERE id=?", (user_id,))
     avatars.remove("u", user_id)
@@ -432,8 +427,10 @@ def _remove_user(con, user_id: int) -> list[int]:
         if con.execute("SELECT 1 FROM persons WHERE tag_id=?", (tid,)).fetchone():
             continue
         avatars.remove("p", tid)
-        con.execute("DELETE FROM tags WHERE id=? AND NOT EXISTS (SELECT 1 FROM document_tags WHERE tag_id=?) "
-                    "AND NOT EXISTS (SELECT 1 FROM tags c WHERE c.parent_id=?)", (tid, tid, tid))
+        # Tags seines Bestands gehen ganz (ihre Dokumente sind weg; Unterordner liegen im selben Bestand), übrige eigene
+        # nur, wenn sie leer sind und keine Unterordner haben
+        con.execute("DELETE FROM tags WHERE id=? AND (owner_id=? OR (NOT EXISTS (SELECT 1 FROM document_tags WHERE tag_id=?) "
+                    "AND NOT EXISTS (SELECT 1 FROM tags c WHERE c.parent_id=?)))", (tid, user_id, tid, tid))
     return ids
 
 
@@ -868,6 +865,9 @@ def set_owner(body: OwnerRequest, user: User = Depends(current_user)):
         marks = ",".join("?" * len(body.document_ids))
         con.execute(f"UPDATE documents SET owner_id=?, updated_at=datetime('now') WHERE id IN ({marks})",
                     (body.owner_id, *body.document_ids))
+        # Tags je Bestand: die Tags wandern als gleichnamige Tags in den neuen Bestand mit
+        for i in body.document_ids:
+            tagstore.move_doc(con, i, body.owner_id)
     return {"ok": True, "count": len(body.document_ids)}
 
 
@@ -1561,11 +1561,14 @@ def export_tag(tag: str = Query(..., description="Name des Tags/Ordners"), scope
     """Ordner zum Herausgeben: Struktur aus den übrigen Tags, Inhaltsverzeichnis (PDF, CSV). Nur sichtbare Dokumente."""
     with connect() as con:
         owners = _visible_owners(con, user, scope)
-        t = con.execute("SELECT id FROM tags WHERE name=? COLLATE NOCASE", (tag,)).fetchone()
-        if not owners or not t:
+        hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all")) if user.id else set()
+        group = [r["id"] for r in con.execute("SELECT id FROM tags WHERE name=? COLLATE NOCASE "
+                                               "ORDER BY owner_id IS NOT ?, owner_id IS NOT NULL, id", (tag, user.id or None))
+                 if r["id"] not in hidden]
+        if not owners or not group:
             raise HTTPException(404, "Ordner nicht gefunden oder leer")
         try:
-            path, name = extras.build_tag_export(con, owners, t["id"])
+            path, name = extras.build_tag_export(con, owners, group[0], group)
         except ValueError:   # eine Meldung für „gibt es nicht“ und „leer“ – sonst verrät sie fremde Ordner
             raise HTTPException(404, "Ordner nicht gefunden oder leer")
     return FileResponse(str(path), media_type="application/zip", filename=f"{folders._safe(name)}.zip",
@@ -1607,11 +1610,46 @@ def list_tags(scope: Optional[str] = None, user: User = Depends(current_user)):
         # (Papierkorb zählt mit), an gar keinem (leere Ordner) oder die man selbst (bzw. ein Partner) angelegt hat –
         # dazu die Oberordner der gezeigten.
         hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))
-        out = [t for t in tags if t["id"] not in hidden]
-        for t in out:   # Oberordner, den ich nicht sehen darf: auch seine ID nicht (Ordner-Ansicht zeigt den Tag oben)
-            if t.get("parent_id") in hidden:
-                t["parent_id"] = None
-        return out
+        return merge_by_name([t for t in tags if t["id"] not in hidden], user.id)
+
+
+def merge_by_name(tags: list[dict], me: int | None) -> list[dict]:
+    """Tags je Bestand (29.11.2026): gleichnamige Tags verschiedener sichtbarer Bestände als ein Eintrag – wie bisher
+    ein Chip, ein Ordner. Vertreter (dessen ID die Liste zeigt) fest: eigener vor gemeinsamem vor dem eines Partners,
+    darin die kleinste ID. `count` summiert, `unused` nur, wenn alle leer sind, `parent_id` zeigt auf den Vertreter des
+    Oberordners (ein Oberordner, den ich nicht sehe, fehlt in der Liste → oberste Ebene), `ids` = alle IDs der Gruppe.
+    Ältere Apps lesen dasselbe Format wie vorher."""
+    groups: dict[str, list[dict]] = {}
+    for t in tags:
+        groups.setdefault(t["name"].lower(), []).append(t)
+    rank = lambda t: (0 if (me and t.get("owner_id") == me) else 1 if t.get("owner_id") is None else 2, t["id"])  # noqa: E731
+    rep_of: dict[int, int] = {}
+    out = []
+    for members in groups.values():
+        members.sort(key=rank)
+        rep = dict(members[0])
+        rep["count"] = sum(m.get("count") or 0 for m in members)
+        rep["unused"] = int(all(m.get("unused") for m in members))
+        rep["ids"] = [m["id"] for m in members]
+        if not rep.get("color"):
+            rep["color"] = next((m["color"] for m in members if m.get("color")), None)
+        for m in members:
+            rep_of[m["id"]] = rep["id"]
+        rep["_parents"] = [m.get("parent_id") for m in members]
+        out.append(rep)
+    for t in out:
+        parents = t.pop("_parents")
+        # Oberordner des Vertreters; liegt nur ein anderes Mitglied in einem Ordner, gilt dessen Ordner
+        p = next((rep_of[x] for x in parents if x in rep_of), None)
+        t["parent_id"] = p if p != t["id"] else None
+    out.sort(key=lambda t: t["name"].lower())
+    return out
+
+
+def _tag_out(con, tag_id: int, user: User) -> dict:
+    row = dict(con.execute("SELECT * FROM tags WHERE id=?", (tag_id,)).fetchone())
+    row["ids"] = tagstore.group_ids(con, tag_id, None if user.id == 0 else auth.visible_owner_ids(con, user, "all"))
+    return row
 
 
 @app.post("/tags", status_code=201)
@@ -1620,44 +1658,67 @@ def create_tag(body: TagIn, user: User = Depends(current_user)):
         if not body.name.strip():
             raise HTTPException(400, "Name fehlt")
         parent = _check_parent(con, None, body.parent_id, user)
-        con.execute("INSERT OR IGNORE INTO tags(name, color, parent_id, created_by) VALUES (?,?,?,?)",
-                    (body.name.strip(), _tag_color(body.color), parent, user.id or None))
-        out = dict(con.execute("SELECT * FROM tags WHERE name=?", (body.name.strip(),)).fetchone())
-        if out["created_by"] != user.id and out["id"] in folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all")):
-            # fremder, verborgener Tag gleichen Namens: nichts über ihn verraten (Ordner, Farbe, Art, Besitzer)
-            out.update(created_by=None, parent_id=None, color=None, kind=None)
-        return out
+        # Tags je Bestand: Admins legen oben die gemeinsame Ablagestruktur an (für alle sichtbar), alle anderen im eigenen
+        # Bestand. Gibt es den Namen dort schon, kommt der vorhandene Tag zurück – fremde Bestände spielen keine Rolle mehr.
+        # Ein Unterordner gehört dem Bestand seines Oberordners – sonst würde ein privater Oberordner eines Admins als
+        # gemeinsame Kopie für alle sichtbar
+        if parent is not None:
+            owner = con.execute("SELECT owner_id FROM tags WHERE id=?", (parent,)).fetchone()["owner_id"]
+        else:
+            owner = None if user.is_admin else (user.id or None)
+        tid = tagstore.resolve(con, owner, body.name, color=_tag_color(body.color), parent_id=parent,
+                               created_by=user.id or None)
+        return _tag_out(con, tid, user)
+
+
+def _tag_group(con, tag_id: int, user: User) -> list[sqlite3.Row]:
+    """Die Tags hinter einem Listeneintrag: alle gleichnamigen, die der Nutzer sieht (Tags je Bestand)."""
+    ids = tagstore.group_ids(con, tag_id, None if user.id == 0 else auth.visible_owner_ids(con, user, "all"))
+    if tag_id not in ids:
+        return []
+    return con.execute(f"SELECT * FROM tags WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids).fetchall()
 
 
 @app.patch("/tags/{tag_id}")
 def update_tag(tag_id: int, body: TagIn, admin: User = Depends(require_admin)):
+    """Umbenennen, Farbe, Verschieben – für alle gleichnamigen Tags, die der Admin sieht (ein Listeneintrag)."""
     with connect() as con:
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "Name fehlt")
-        clash = con.execute("SELECT id FROM tags WHERE name=? AND id<>?", (name, tag_id)).fetchone()
-        if clash:
-            raise HTTPException(409, f"Tag „{name}“ gibt es schon – zum Zusammenführen beide auswählen")
-        if not con.execute("SELECT 1 FROM tags WHERE id=?", (tag_id,)).fetchone():
+        group = _tag_group(con, tag_id, admin)
+        if not group:
             raise HTTPException(404)
-        con.execute("UPDATE tags SET name=?, color=? WHERE id=?", (name, _tag_color(body.color), tag_id))
+        ids = [g["id"] for g in group]
+        for g in group:
+            clash = con.execute(f"SELECT 1 FROM tags WHERE name=? COLLATE NOCASE AND owner_id IS ? "
+                                f"AND id NOT IN ({','.join('?' * len(ids))})", (name, g["owner_id"], *ids)).fetchone()
+            if clash:
+                raise HTTPException(409, f"Tag „{name}“ gibt es schon – zum Zusammenführen beide auswählen")
+        for g in group:
+            con.execute("UPDATE tags SET name=?, color=? WHERE id=?", (name, _tag_color(body.color), g["id"]))
         if "parent_id" in body.model_fields_set:
-            con.execute("UPDATE tags SET parent_id=? WHERE id=?", (_check_parent(con, tag_id, body.parent_id), tag_id))
+            parent = None
+            if body.parent_id:
+                parent = _check_parent(con, None, body.parent_id, admin)
+                if any(folders.would_cycle(con, g["id"], p) for g in group
+                       for p in tagstore.group_ids(con, parent, None)):
+                    raise HTTPException(400, "Ein Ordner kann nicht in sich selbst oder seinen Unterordnern liegen")
+            for g in group:
+                # Oberordner im selben Bestand (oder gemeinsam) – fehlt er dort, entsteht eine Kopie
+                con.execute("UPDATE tags SET parent_id=? WHERE id=?", (tagstore.counterpart(con, g["owner_id"], parent), g["id"]))
             refresh_parent_tags(con)   # Dokumente im verschobenen Ordner: neue Oberordner, alte weg
-        row = con.execute("SELECT * FROM tags WHERE id=?", (tag_id,)).fetchone()
-        if not row:
-            raise HTTPException(404)
-        return dict(row)
+        return _tag_out(con, tag_id, admin)
 
 
 @app.delete("/tags/{tag_id}", status_code=204)
 def delete_tag(tag_id: int, admin: User = Depends(require_admin)):
-    """Dokumente bleiben und verlieren nur diesen Tag; Unterordner rücken eine Ebene hoch (nicht ganz nach oben)."""
+    """Dokumente bleiben und verlieren nur diesen Tag; Unterordner rücken eine Ebene hoch (nicht ganz nach oben).
+    Gilt für alle gleichnamigen Tags, die der Admin sieht."""
     with connect() as con:
-        row = con.execute("SELECT parent_id FROM tags WHERE id=?", (tag_id,)).fetchone()
-        if row:
-            con.execute("UPDATE tags SET parent_id=? WHERE parent_id=?", (row["parent_id"], tag_id))
-        con.execute("DELETE FROM tags WHERE id=?", (tag_id,))
+        for g in _tag_group(con, tag_id, admin):
+            con.execute("UPDATE tags SET parent_id=? WHERE parent_id=?", (g["parent_id"], g["id"]))
+            con.execute("DELETE FROM tags WHERE id=?", (g["id"],))
         refresh_parent_tags(con)
 
 
@@ -1668,26 +1729,32 @@ class MergeTagsIn(BaseModel):
 
 @app.post("/tags/merge")
 def merge_tags(body: MergeTagsIn, admin: User = Depends(require_admin)):
-    """Quell-Tags in Ziel-Tag aufgehen lassen (Dokumente, Regeln umhängen, Quellen löschen)."""
+    """Quell-Tags in Ziel-Tag aufgehen lassen (Dokumente, Regeln umhängen, Quellen löschen). Je Bestand: die Quelle
+    eines Bestands geht im Ziel desselben Bestands auf (fehlt es dort, entsteht es)."""
     with connect() as con:
-        if not con.execute("SELECT 1 FROM tags WHERE id=?", (body.target_id,)).fetchone():
+        target = _tag_group(con, body.target_id, admin)
+        if not target:
             raise HTTPException(404, "Ziel-Tag nicht gefunden")
+        tgt_ids = {t["id"] for t in target}
         moved = 0
-        for sid in body.source_ids:
-            if sid == body.target_id:
-                continue
-            con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
-                        "SELECT document_id, ?, source FROM document_tags WHERE tag_id=?", (body.target_id, sid))
-            moved += con.execute("DELETE FROM document_tags WHERE tag_id=?", (sid,)).rowcount
-            con.execute("UPDATE rules SET tag_id=? WHERE tag_id=?", (body.target_id, sid))
-            con.execute("UPDATE OR IGNORE persons SET tag_id=? WHERE tag_id=?", (body.target_id, sid))
-            con.execute("UPDATE OR IGNORE retention SET tag_id=? WHERE tag_id=?", (body.target_id, sid))
-            # Unterordner der Quelle ins Ziel; lag das Ziel selbst in der Quelle, rückt es eine Ebene hoch
-            src_parent = con.execute("SELECT parent_id FROM tags WHERE id=?", (sid,)).fetchone()
-            con.execute("UPDATE tags SET parent_id=? WHERE parent_id=? AND id<>?", (body.target_id, sid, body.target_id))
-            con.execute("UPDATE tags SET parent_id=? WHERE id=? AND parent_id=?",
-                        (src_parent["parent_id"] if src_parent else None, body.target_id, sid))
-            con.execute("DELETE FROM tags WHERE id=?", (sid,))
+        for src in body.source_ids:
+            for s in _tag_group(con, src, admin):
+                if s["id"] in tgt_ids:
+                    continue
+                tgt = tagstore.counterpart(con, s["owner_id"], body.target_id) if s["kind"] != "person" else body.target_id
+                tgt_ids.add(tgt)
+                sid = s["id"]
+                con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
+                            "SELECT document_id, ?, source FROM document_tags WHERE tag_id=?", (tgt, sid))
+                moved += con.execute("DELETE FROM document_tags WHERE tag_id=?", (sid,)).rowcount
+                con.execute("UPDATE rules SET tag_id=? WHERE tag_id=?", (tgt, sid))
+                con.execute("UPDATE OR IGNORE persons SET tag_id=? WHERE tag_id=?", (tgt, sid))
+                con.execute("UPDATE OR IGNORE retention SET tag_id=? WHERE tag_id=?", (tgt, sid))
+                # Unterordner der Quelle ins Ziel; lag das Ziel selbst in der Quelle, rückt es eine Ebene hoch
+                con.execute("UPDATE tags SET parent_id=? WHERE parent_id=? AND id<>?", (tgt, sid, tgt))
+                con.execute("UPDATE tags SET parent_id=? WHERE id=? AND parent_id=?", (s["parent_id"], tgt, sid))
+                con.execute("DELETE FROM tags WHERE id=?", (sid,))
+        refresh_parent_tags(con)
         return {"ok": True, "moved": moved}
 
 
@@ -1695,12 +1762,8 @@ def merge_tags(body: MergeTagsIn, admin: User = Depends(require_admin)):
 def suggest_tag_merges(admin: User = Depends(require_admin)):
     """LLM gruppiert ähnliche Tags (Plural, Schreibweise, Synonyme) und schlägt je Gruppe ein Ziel vor.
     Es wird nichts verändert – zusammengeführt wird erst per POST /tags/merge."""
-    with connect() as con:
-        tags = [{"id": r["id"], "name": r["name"], "count": r["n"]} for r in con.execute(
-            "SELECT t.id, t.name, COUNT(d.id) AS n FROM tags t "
-            "LEFT JOIN document_tags dt ON dt.tag_id=t.id "
-            "LEFT JOIN documents d ON d.id=dt.document_id AND d.deleted_at IS NULL "
-            "GROUP BY t.id ORDER BY t.name")]
+    # Nur Namen, die der Admin selbst sieht (Tags je Bestand) – ein Eintrag je Name
+    tags = [{"id": t["id"], "name": t["name"], "count": t["count"]} for t in list_tags("all", admin)]
     try:
         with worker.interactive_llm():
             return {"groups": askmod.suggest_tag_merges(tags)}
@@ -2175,8 +2238,9 @@ def create_rule(body: RuleIn, admin: User = Depends(require_admin)):
         raise HTTPException(400, "Schlagwort (mindestens 3 Zeichen) und Tag angeben")
     body.pattern = body.pattern.strip()
     with connect() as con:
-        con.execute("INSERT OR IGNORE INTO tags(name, created_by) VALUES (?, ?)", (body.tag.strip(), admin.id or None))
-        tid = con.execute("SELECT id FROM tags WHERE name=?", (body.tag.strip(),)).fetchone()["id"]
+        # Die Regel zeigt auf den Tag im Bestand des Admins (oder einen gemeinsamen); trifft sie Dokumente anderer
+        # Bestände, nimmt apply_rules dort den gleichnamigen Tag (tagstore.counterpart)
+        tid = tagstore.resolve(con, admin.id or None, body.tag)
         cur = con.execute("INSERT INTO rules(pattern, tag_id) VALUES (?,?)", (body.pattern, tid))
         return {"id": cur.lastrowid, "pattern": body.pattern, "tag": body.tag.strip()}
 
@@ -2203,7 +2267,7 @@ def apply_rules_now(user: User = Depends(require_admin)):
             for r in rules:
                 if processing.rule_hit(r["pattern"], r["word"], lowered) and processing.rule_allowed(con, r["created_by"], d["owner_id"]):
                     cur = con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'rule')",
-                                      (d["id"], r["tag_id"]))
+                                      (d["id"], tagstore.counterpart(con, d["owner_id"], r["tag_id"])))
                     tagged += cur.rowcount
     return {"tagged": tagged}
 

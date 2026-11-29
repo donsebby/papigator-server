@@ -206,7 +206,7 @@ def interpret(con, user: auth.User, question: str, today: dt.date | None = None,
             params["owner"] = ",".join(str(x["id"]) for x in named)
 
     hidden = folders.hidden_tag_ids(con, visible) if visible else set()
-    tags = [r["name"] for r in con.execute("SELECT id, name FROM tags") if r["id"] not in hidden]
+    tags = list(dict.fromkeys(r["name"] for r in con.execute("SELECT id, name FROM tags") if r["id"] not in hidden))
     # Personen ohne Konto (Familie, z. B. Kinder) sind Tags: Chip „person“, gesucht wird wie bei jedem Tag über q
     from .family import person_names   # späte Bindung gegen Zirkel
     persons = {n.lower() for n in person_names(con, user)}

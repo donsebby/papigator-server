@@ -29,6 +29,10 @@ if ! grep -q '^VERSION_ID="13"' /etc/os-release 2>/dev/null; then
   say "Warning: tested on Debian 13 – continuing anyway"
 fi
 export DEBIAN_FRONTEND=noninteractive
+# pct exec / ssh pass the caller's locale (e.g. en_US.UTF-8), which a fresh container doesn't have – apt and perl
+# then print a page of warnings. C.UTF-8 always exists.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+unset LANGUAGE
 
 # 1. System packages: Python and the OCR toolchain (same set as the Docker image)
 say "Installing system packages …"

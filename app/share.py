@@ -102,7 +102,10 @@ def link_docs(con, row) -> list:
         root = int(row["target"])
         if root not in tree:
             return []
-        ids, todo = {root}, [root]
+        # Tags je Bestand: der Ordner samt gleichnamigen (die Dokumente bleiben ohnehin die eigenen des Erstellers)
+        from . import tagstore
+        ids = set(tagstore.group_ids(con, root, None))
+        todo = list(ids)
         while todo:  # Unterordner einsammeln
             cur = todo.pop()
             for tid, (_, parent) in tree.items():
@@ -153,6 +156,16 @@ class LinkIn(BaseModel):
     password: str | None = None
 
 
+def _visible_by_name(con, user: User, name: str):
+    """Ordner per Name (Tags je Bestand): eigener vor gemeinsamem vor dem eines sichtbaren Partners."""
+    hidden = _hidden_tags(con, user)
+    for t in con.execute("SELECT * FROM tags WHERE name=? COLLATE NOCASE "
+                         "ORDER BY owner_id IS NOT ?, owner_id IS NOT NULL, id", (name.strip(), user.id or None)):
+        if t["id"] not in hidden:
+            return t
+    return None
+
+
 def _hidden_tags(con, user: User) -> set[int]:
     """Fremde Ordner, deren Namen der Nutzer nicht kennt – ein Link darauf würde den Namen verraten."""
     return folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))
@@ -191,7 +204,7 @@ def create_link(body: LinkIn, request: Request, user: User = Depends(current_use
             if isinstance(body.target, int) or str(body.target).isdigit():
                 t = con.execute("SELECT * FROM tags WHERE id=?", (int(body.target),)).fetchone()
             if not t:
-                t = con.execute("SELECT * FROM tags WHERE name=?", (str(body.target),)).fetchone()
+                t = _visible_by_name(con, user, str(body.target))
             if not t or t["id"] in _hidden_tags(con, user):
                 raise HTTPException(404, "Ordner nicht gefunden")
             target, name = str(t["id"]), body.name or t["name"]
@@ -212,7 +225,7 @@ def create_link(body: LinkIn, request: Request, user: User = Depends(current_use
                 if isinstance(body.target, int) or str(body.target).isdigit():
                     t = con.execute("SELECT * FROM tags WHERE id=?", (int(body.target),)).fetchone()
                 if not t and isinstance(body.target, str):
-                    t = con.execute("SELECT * FROM tags WHERE name=?", (body.target,)).fetchone()
+                    t = _visible_by_name(con, user, body.target)
                 if not t or t["id"] in _hidden_tags(con, user):
                     raise HTTPException(404, "Ordner nicht gefunden")
                 target = str(t["id"])

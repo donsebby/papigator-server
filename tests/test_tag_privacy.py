@@ -23,7 +23,7 @@ def test_no_planted_child_under_hidden_folder(make_user, secret):
     assert "Scheidung" not in _names(kim)
     assert kim.post("/tags", json={"name": "pX", "parent_id": secret["id"]}).status_code == 404
     with connect() as con:   # schon vorhandener leerer Unterordner (älterer Stand) verrät ihn auch nicht
-        con.execute("INSERT INTO tags(name, parent_id, created_by) VALUES ('alt', ?, ?)", (secret["id"], kim.id))
+        con.execute("INSERT INTO tags(name, parent_id, created_by, owner_id) VALUES ('alt', ?, ?, ?)", (secret["id"], kim.id, kim.id))
     assert "Scheidung" not in _names(kim)
 
 
@@ -31,10 +31,12 @@ def test_existing_hidden_name_tells_nothing(make_user, secret):
     kim = make_user("kim")
     with connect() as con:   # Ordner liegt in Sams „Privat“ und hat eine Farbe
         priv = con.execute("SELECT id FROM tags WHERE name='Privat'").fetchone()
-        pid = priv[0] if priv else con.execute("INSERT INTO tags(name, created_by) VALUES ('Privat', 2)").lastrowid
+        pid = priv[0] if priv else con.execute("INSERT INTO tags(name, created_by, owner_id) VALUES ('Privat', 2, 2)").lastrowid
         con.execute("UPDATE tags SET parent_id=?, color='#aa0000' WHERE id=?", (pid, secret["id"]))
     r = kim.post("/tags", json={"name": "Scheidung"}).json()
-    assert r["parent_id"] is None and r["color"] is None and r["kind"] is None and r["created_by"] is None
+    # Tags je Bestand (29.11.2026): kim bekommt einen eigenen, neuen Tag – nichts vom fremden (vorher: geschwärzte Kopie)
+    assert r["id"] != secret["id"] and r["owner_id"] == kim.id
+    assert r["parent_id"] is None and r["color"] is None and r["kind"] is None and r["created_by"] == kim.id
 
 
 def test_what_stays_visible(admin, sam, make_user, secret):
@@ -88,8 +90,8 @@ def test_guessed_child_does_not_reveal_parent(sam, make_user):
     """kim errät Sams Unterordner „Anwalt“ (liegt in „Scheidung“) und hängt ihn an: „Scheidung“ bleibt verborgen (27.11.2026)."""
     kim = make_user("kim")
     with connect() as con:
-        sid = con.execute("INSERT INTO tags(name, created_by) VALUES ('Scheidung', ?)", (sam.id,)).lastrowid
-        con.execute("INSERT INTO tags(name, parent_id, created_by) VALUES ('Anwalt', ?, ?)", (sid, sam.id))
+        sid = con.execute("INSERT INTO tags(name, created_by, owner_id) VALUES ('Scheidung', ?, ?)", (sam.id, sam.id)).lastrowid
+        con.execute("INSERT INTO tags(name, parent_id, created_by, owner_id) VALUES ('Anwalt', ?, ?, ?)", (sid, sam.id, sam.id))
     sam.upload(text="Termin", title="Anwalt", tags="Anwalt")
     d = kim.upload(text="Brief", title="Brief", tags="Anwalt").json()["id"]
     tags = {t["name"]: t for t in kim.get("/tags").json()}

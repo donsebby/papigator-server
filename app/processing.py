@@ -137,10 +137,10 @@ def apply_rules(con, doc_id: int, text: str) -> list[str]:
     owner_id = owner["owner_id"] if owner else None
     for row in con.execute("SELECT r.pattern, r.word, r.created_by, t.id, t.name FROM rules r JOIN tags t ON t.id=r.tag_id"):
         if rule_hit(row["pattern"], row["word"], lowered) and rule_allowed(con, row["created_by"], owner_id):
-            con.execute(
-                "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'rule')",
-                (doc_id, row["id"]),
-            )
+            # Tags je Bestand: der gleichnamige Tag im Bestand des Dokuments (Personen bleiben ein Tag)
+            from . import tagstore
+            tid = tagstore.counterpart(con, owner_id, row["id"])
+            con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'rule')", (doc_id, tid))
             hits.append(row["name"])
     return hits
 
@@ -1430,13 +1430,11 @@ def apply_llm(con, doc_id: int, data: dict, allowed: set[str] | None = None) -> 
             if not match:
                 continue
             name = match
-        con.execute("INSERT OR IGNORE INTO tags(name, created_by) VALUES (?, (SELECT owner_id FROM documents WHERE id=?))",
-                    (name, doc_id))
-        tag_id = con.execute("SELECT id FROM tags WHERE name=?", (name,)).fetchone()["id"]
-        con.execute(
-            "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'llm')",
-            (doc_id, tag_id),
-        )
+        from . import tagstore
+        tag_id = tagstore.resolve(con, tagstore.doc_owner(con, doc_id), name)
+        if tag_id is not None:
+            con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'llm')",
+                        (doc_id, tag_id))
 
 
 def apply_missing(con, doc_id: int, data: dict) -> None:

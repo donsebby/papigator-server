@@ -121,12 +121,12 @@ def _files(user_dir: Path, recursive: bool):
                 yield f, parts
 
 
-def _folder_tag(parts: list[str]) -> list[str]:
+def _folder_tag(parts: list[str], owner_id: int | None) -> list[str]:
     if not parts:
         return []
     from . import folders
     with connect() as con:
-        tag = folders.ensure_path(con, parts)
+        tag = folders.ensure_path(con, parts, owner_id)
     return [tag] if tag else []
 
 
@@ -142,7 +142,7 @@ def _import(path: Path, owner_id: int, parts: list[str] | None = None) -> None:
         shutil.copy2(path, tmp)
         src = tmp
     try:
-        doc_id = import_pdf(src, owner_id, path.name, tags=_folder_tag(parts or []))
+        doc_id = import_pdf(src, owner_id, path.name, tags=_folder_tag(parts or [], owner_id))
         log.info("Inbox: Datei importiert als Dokument %s", doc_id)   # ohne Dateinamen (oft der Titel)
         from .onboarding import mark_inbox_import
         with connect() as con:
