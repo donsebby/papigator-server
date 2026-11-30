@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026.11.30.1
+
+- New: ask about a single document – the sparkle button in a document lets the AI answer from that document only
+  (long documents: beginning, action items and end)
+- New: history per document – who changed what and when (by hand, by the AI or by the system); only visible to those
+  who can see the document, never in share links or exports
+- New: sign in with your identity provider (OIDC, e.g. Pocket ID, Authentik, Keycloak): admins set it up under
+  Settings, every account links itself once under Settings → Account & devices; accounts are never created
+  automatically. The iOS app signs in through it as well (PKCE, one-time code with verifier)
+- Possible typo when creating a new tag (“Did you mean …?”)
+- “No” to a suggested person is remembered per account
+- Weekly mail lists open refunds (without amounts)
+- “To review” only counts documents you can edit (own ones, partners with write access)
+
 ## 2026.11.29.2
 
 - Tags belong to each account's archive now: the same tag name in two archives is two tags, lists still show one

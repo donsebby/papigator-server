@@ -477,6 +477,24 @@ CREATE INDEX IF NOT EXISTS idx_demo_uploads ON demo_uploads(user_id, at);
         # „Heute“ anpassen (28.11.2026): ausgeblendete Bereiche, Komma-Liste aus main.TODAY_SECTIONS, NULL = alles zeigen
         if "today_hidden" not in ucols:
             con.execute("ALTER TABLE users ADD COLUMN today_hidden TEXT")
+        # Anmeldung über OIDC (30.11.2026, app/oidc.py): „Aussteller|sub“ des verknüpften Kontos beim Anmelde-Dienst
+        if "oidc_sub" not in ucols:
+            con.execute("ALTER TABLE users ADD COLUMN oidc_sub TEXT")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc ON users(oidc_sub) WHERE oidc_sub IS NOT NULL")
+        # Laufende Anmeldungen (state, nonce, PKCE) und Einmal-Codes für die App – beides nur Minuten gültig
+        con.execute("""CREATE TABLE IF NOT EXISTS oidc_pending (
+            state      TEXT PRIMARY KEY,
+            nonce      TEXT NOT NULL,
+            verifier   TEXT NOT NULL,
+            mode       TEXT NOT NULL,
+            user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            challenge  TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')))""")
+        con.execute("""CREATE TABLE IF NOT EXISTS oidc_codes (
+            code       TEXT PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            challenge  TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')))""")
         # Willkommen/„Was ist neu“ (25.11.2026, app/whatsnew.py): zuletzt gesehene Ausgabe pro Konto. Beim Einführen
         # bekommen bestehende Konten „0“ – sie kennen die App, sehen also die Neuerungen statt der Tour.
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='whatsnew_seen'").fetchone():
@@ -489,6 +507,23 @@ CREATE INDEX IF NOT EXISTS idx_demo_uploads ON demo_uploads(user_id, at);
             con.execute("CREATE TABLE onboarding_dismissed (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, "
                         "at TEXT NOT NULL DEFAULT (datetime('now')))")
             con.execute("INSERT INTO onboarding_dismissed(user_id) SELECT id FROM users")
+        # Änderungsverlauf je Dokument (30.11.2026, app/history.py); user_id NULL = KI/System oder gelöschtes Konto
+        con.execute("""CREATE TABLE IF NOT EXISTS document_history (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            actor       TEXT NOT NULL DEFAULT 'user',
+            at          TEXT NOT NULL DEFAULT (datetime('now')),
+            field       TEXT NOT NULL,
+            old         TEXT,
+            new         TEXT)""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_history_doc ON document_history(document_id, id)")
+        # „Nein“ zu einem Personen-Vorschlag (30.11.2026, family.person_hints): je Konto, nicht mehr nur im Gerät
+        con.execute("""CREATE TABLE IF NOT EXISTS person_hint_no (
+            user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            tag_id      INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, document_id, tag_id))""")
         # Wochenübersicht per Mail (25.11.2026, app/digest.py): pro Konto an/aus, Wochentag (0 = Montag), Adresse;
         # last_week = zuletzt gesendete ISO-Woche („2026-W48“) gegen Doppelversand, last_try für Wiederholungen
         con.execute("""CREATE TABLE IF NOT EXISTS digest_prefs (

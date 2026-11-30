@@ -39,6 +39,20 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    {"id": "2026-11-30", "label": {"de": "November 2026", "en": "November 2026"}, "cards": [
+        {"anim": "search", "de": ("Frag dieses Dokument", "Der Funkel-Knopf im Dokument fragt die KI – sie antwortet nur "
+                                  "aus diesem einen Dokument."),
+         "en": ("Ask this document", "The sparkle button in a document asks the AI – it answers from that one document "
+                "only.")},
+        {"anim": "notes", "de": ("Verlauf am Dokument", "Wer hat wann Titel, Betrag, Frist oder Tags geändert? Der Verlauf "
+                                 "am Dokument zeigt es."),
+         "en": ("Document history", "Who changed the title, amount, deadline or tags, and when? The document's history "
+                "shows it.")},
+        {"anim": "connect", "only": "web", "de": ("Anmelden mit deinem Anmelde-Dienst", "Admins verbinden Pocket ID, "
+                                                  "Authentik & Co. in den Einstellungen; jedes Konto verknüpft sich dort einmal."),
+         "en": ("Sign in with your identity provider", "Admins connect Pocket ID, Authentik and the like in Settings; "
+                "each account links itself there once.")},
+    ]},
     {"id": "2026-11-28", "label": {"de": "November 2026", "en": "November 2026"}, "cards": [
         {"anim": "due", "de": ("Heute nach deinem Geschmack", "Neue Karten auf „Heute“: Kündigen möglich, Steuerjahr, vor einem "
                                "Jahr, zuletzt angesehen und deine Woche. Was du nicht brauchst, blendest du unter „Heute "

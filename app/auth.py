@@ -171,6 +171,15 @@ def visible_owner_ids(con, user: User, scope: str) -> list[int]:
     return [user.id, *partners]
 
 
+def editable_owner_ids(con, user: User, owners: list[int]) -> list[int]:
+    """Aus `owners` nur die Bestände, in denen user bearbeiten darf (eigener, Partner mit Schreibrecht).
+    Für „Zu prüfen“ (29.11.2026): dort steht nur, was man auch reparieren kann."""
+    if user.id == 0:
+        return list(owners)
+    partners = partner_ids(con, user.id)
+    return [o for o in owners if o == user.id or partners.get(o, False)]
+
+
 def can_view(con, user: User, owner_id: Optional[int]) -> bool:
     if user.id == 0:  # Bootstrap
         return True

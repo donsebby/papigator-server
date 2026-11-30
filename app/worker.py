@@ -177,6 +177,8 @@ def llm_one(doc_id: int) -> bool:
         if data:
             processing.apply_llm(con, doc_id, data, set(existing) if restricted else None)
             con.execute("UPDATE documents SET status='done', llm_status='done', updated_at=datetime('now') WHERE id=?", (doc_id,))
+            from . import history
+            history.add(con, doc_id, None, "ai", actor="ai")   # „Von der KI erkannt“ im Verlauf
             log.info("Dokument %s: Tagging fertig", doc_id)
         else:
             con.execute("UPDATE documents SET status='done', llm_status='failed', updated_at=datetime('now') WHERE id=?", (doc_id,))

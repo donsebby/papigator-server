@@ -295,7 +295,7 @@ def test_only_what_the_account_may_see_and_no_money(admin, make_user, smtp, fake
     bill = kim.upload("Rechnung Elektro", title="Rechnung Waschmaschine").json()["id"]
     kim.patch(f"/documents/{bill}", json={"amount": 1234.56, "currency": "EUR", "due_note": "987,65 überweisen",
                                           "due_date": (dt.date.today() + dt.timedelta(days=2)).isoformat()})
-    with connect() as con:   # offene Erstattung (Geld) und eine Preiserhöhung dürfen nicht in die Mail
+    with connect() as con:   # offene Erstattung: steht drin (30.11.2026), aber nie mit Betrag
         con.execute("UPDATE documents SET refund_state='open', document_date=? WHERE id=?", (dt.date.today().isoformat(), bill))
     csv_ = "Buchungsdatum;Zahlungsempfänger;Verwendungszweck;Betrag\n01.11.2026;Supermarkt Beispiel;Einkauf;-77,77\n"
     assert kim.post("/bank/import", files={"file": ("x.csv", csv_.encode(), "text/csv")},
@@ -306,7 +306,22 @@ def test_only_what_the_account_may_see_and_no_money(admin, make_user, smtp, fake
     assert "Rechnung Waschmaschine" in text
     for leak in ("Sams Geheimbrief", "Geheimes", "1234", "1.234", "€", "987", "überweisen", "77,77", "Supermarkt", "Giro", "/s/"):
         assert leak not in text and leak not in page, leak
-    assert "Arztrechnung" not in text and "Erstattung" not in text
+    assert "Erstattung offen – Rechnung vom" in text and "Erstattung offen" in page
+
+
+def test_many_open_refunds_one_line_without_sum(admin, smtp, fake_smtp):
+    """Mehr als drei offene Erstattungen: eine Zeile mit Anzahl, nie mit Summe."""
+    for n in range(4):
+        i = admin.upload(f"Arztrechnung {n}", title=f"Arzt {n}").json()["id"]
+        with connect() as con:
+            con.execute("UPDATE documents SET refund_state='open', amount=?, document_date=? WHERE id=?",
+                        (111.11 * (n + 1), f"2026-1{n % 2}-0{n + 1}", i))
+    admin.put("/digest", json={"email": "alex@example.org"})
+    assert admin.post("/digest/test").status_code == 200
+    text = _text(fake_smtp.sent[-1])
+    assert "4 Arztrechnungen" in text and "Erstattung offen – älteste vom 01.10.2026" in text
+    for leak in ("111", "222", "333", "444", "1.111", "€"):
+        assert leak not in text, leak
 
 
 def test_partner_documents_follow_overview_setting_and_assignment(admin, make_user, smtp, fake_smtp):

@@ -85,6 +85,9 @@ T = {
     "expiry": "läuft ab",
     "warranty_until": "endet",
     "service_due": "fällig",
+    "refund_open": "Erstattung offen – Rechnung vom",
+    "refund_many": "{n} Arztrechnungen",
+    "refund_oldest": "Erstattung offen – älteste vom",
     "no_title": "Dokument",
     # Fehler und Hinweise für die Einstellungen
     "err_no_smtp": "Der Mail-Versand ist auf diesem Server nicht eingerichtet – ein Admin trägt ihn unter Einstellungen → Server → Mail-Versand ein.",
@@ -126,6 +129,9 @@ T_EN = {
     "expiry": "expires",
     "warranty_until": "ends",
     "service_due": "due",
+    "refund_open": "Refund pending – bill from",
+    "refund_many": "{n} medical bills",
+    "refund_oldest": "Refund pending – oldest from",
     "no_title": "Document",
 }
 # „Im Blick“: die Arten bleiben in der DB deutsch (processing.EXPIRES/SERVICES, extras.upcoming) – für die Mail übersetzt
@@ -335,7 +341,15 @@ def build(con, user: User, now: dt.datetime, lang: str = "de") -> dict:
         marks = ",".join("?" * len(owners))
         labels = {"expiry": T["expiry"], "warranty": T["warranty_until"], "service": T["service_due"]}
         for i in extras.upcoming(con, owners, today):
-            if i["type"] not in labels:      # Erstattungen und Preiserhöhungen sind Geld – nicht in die Mail
+            if i["type"] == "refund":
+                # Offene Erstattungen (30.11.2026): sind eine Aufgabe – in die Mail, aber ohne Betrag
+                many = i.get("count")
+                out["soon"].append({"id": i["document_id"],
+                                    "title": T["refund_many"].format(n=many) if many else (i["title"] or T["no_title"]),
+                                    "what": None if many else i.get("what"),
+                                    "date": i["date"], "label": T["refund_oldest" if many else "refund_open"]})
+                continue
+            if i["type"] not in labels:      # Preiserhöhungen sind Geld – nicht in die Mail
                 continue
             what = i.get("what")
             out["soon"].append({"id": i["document_id"], "title": i["title"] or T["no_title"],
@@ -349,8 +363,9 @@ def build(con, user: User, now: dt.datetime, lang: str = "de") -> dict:
                       for r in con.execute(f"SELECT d.id, d.title, d.sender, d.document_date {base} "
                                            f"ORDER BY d.created_at DESC, d.id DESC LIMIT ?", (*owners, cutoff, MAX_NEW))]
         from .main import REVIEW_SQL   # späte Bindung: main importiert dieses Modul
+        fix = auth.editable_owner_ids(con, user, owners)   # nur, was ich reparieren kann
         out["review"] = con.execute(f"SELECT COUNT(*) FROM documents d WHERE d.deleted_at IS NULL AND d.owner_id IN "
-                                    f"({marks}) AND {REVIEW_SQL}", owners).fetchone()[0]
+                                    f"({','.join('?' * len(fix)) or 'NULL'}) AND {REVIEW_SQL}", fix).fetchone()[0] if fix else 0
     return out
 
 

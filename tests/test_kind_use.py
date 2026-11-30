@@ -51,6 +51,29 @@ def test_hint_for_short_name_and_accept(admin, make_user):
     assert admin.post(f"/documents/{i}/person", json={"tag_id": pid}).status_code == 200   # zweimal schadet nicht
 
 
+def test_decline_hint_only_for_this_account(admin, sam):
+    """„Nein“ merkt sich der Server je Konto (30.11.2026): Alex sieht den Vorschlag nicht mehr, Sam (Partner mit
+    Schreibrecht) weiter. Fremde Personen-ID oder fehlendes Schreibrecht: wie nicht vorhanden."""
+    admin.put("/shares", json={"user_id": sam.id, "can_edit": True})
+    sam.put("/shares", json={"user_id": admin.id, "can_edit": True})
+    pid = admin.post("/persons", json={"name": "Jo"}).json()["id"]
+    i = _doc(admin, "Anmeldung Schwimmkurs", "Anmeldung", recipient="Jo Muster")
+    assert admin.get(f"/documents/{i}").json()["person_hints"] == [{"id": pid, "name": "Jo"}]
+    assert sam.get(f"/documents/{i}").json()["person_hints"] == [{"id": pid, "name": "Jo"}]
+    assert admin.post(f"/documents/{i}/person/no", json={"tag_id": pid}).status_code == 204
+    assert admin.post(f"/documents/{i}/person/no", json={"tag_id": pid}).status_code == 204   # zweimal schadet nicht
+    assert admin.get(f"/documents/{i}").json()["person_hints"] == []
+    assert sam.get(f"/documents/{i}").json()["person_hints"] == [{"id": pid, "name": "Jo"}]
+    assert admin.post(f"/documents/{i}/person/no", json={"tag_id": 999999}).status_code == 404
+    # Nur lesen: kein „Nein“
+    admin.put("/shares", json={"user_id": sam.id, "can_edit": False})
+    assert sam.post(f"/documents/{i}/person/no", json={"tag_id": pid}).status_code == 403
+    # Dokument endgültig gelöscht: Merkzettel verschwindet mit
+    admin.delete(f"/documents/{i}?permanent=true")
+    with connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM person_hint_no").fetchone()[0] == 0
+
+
 def test_hint_where_the_rule_may_not_reach(admin, sam):
     """Sam legt die Person an und darf Alex' Dokumente nur lesen – Sams Regel greift dort nicht. Alex sieht Sams
     Bestand (also die Person) und darf das eigene Dokument bearbeiten: Vorschlag für Alex, nicht für Sam."""

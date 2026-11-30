@@ -28,6 +28,8 @@
     <input id="login-pass" type="password" placeholder="Passwort" autocomplete="current-password" required>
     <button type="submit" class="primary">Anmelden</button>
     <p id="login-error" class="error hidden"></p>
+    <!-- Anmelde-Dienst (OIDC, 30.11.2026, app/oidc.py): nur, wenn ein Admin ihn eingetragen hat -->
+    <a id="login-oidc" class="btn login-oidc hidden" href="/auth/oidc/start"></a>
     <a href="#" id="to-setup" class="muted small">Ersteinrichtung</a>
   </form>
 </section>
@@ -340,9 +342,30 @@
       <div class="d-tags">
         <div id="m-tags" class="chips"></div>
         <input id="m-tag-input" placeholder="Tag hinzufügen, Enter" list="tag-list" aria-label="Tag hinzufügen">
+        <!-- Tippfehler (30.11.2026, app.js → similarTag): „Meinst du …?“ statt eines fast gleichen neuen Tags -->
+        <p id="m-tag-hint" class="tag-hint hidden" role="status"><span id="m-tag-hint-text"></span>
+          <button type="button" class="linkish" id="m-tag-hint-use"></button>
+          <button type="button" class="linkish muted" id="m-tag-hint-new"></button></p>
         <datalist id="tag-list"></datalist>
       </div>
       <p id="m-llm-hint" class="llm-hint hidden" style="margin:0">Tags vom LLM vorgeschlagen – noch nicht bestätigt</p>
+      <!-- Zu diesem Dokument fragen (29.11.2026, app.js → docAsk, Server POST /documents/{id}/ask): nur dieses Dokument,
+           nur wenn eine KI fürs Fragen eingetragen ist (/auth/me can_ask) -->
+      <section id="m-ask" class="d-ask hidden" aria-labelledby="m-ask-h">
+        <div class="ask-head"><span class="ask-ic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" fill="currentColor"/></svg></span>
+          <b id="m-ask-h">Zu diesem Dokument fragen</b></div>
+        <div class="d-ask-chips">
+          <button type="button" class="chip" data-q="Muss ich etwas tun?">Muss ich etwas tun?</button>
+          <button type="button" class="chip" data-q="Bis wann muss ich etwas erledigen?">Bis wann?</button>
+          <button type="button" class="chip" data-q="Worum geht es in diesem Dokument?">Worum geht es?</button>
+          <button type="button" class="chip" data-q="Welche Nummer brauche ich, wenn ich dort anrufe oder schreibe?">Welche Nummer brauche ich?</button>
+        </div>
+        <form id="m-ask-form" class="d-ask-form"><input id="m-ask-input" maxlength="1000" placeholder="Eigene Frage …" aria-label="Frage zu diesem Dokument" autocomplete="off">
+          <button type="submit" class="btn primary">Fragen</button></form>
+        <p id="m-ask-known" class="d-ask-known hidden"></p>
+        <p id="m-ask-status" class="muted small hidden" style="margin:0"></p>
+        <div id="m-ask-answer" class="ask-answer hidden" aria-live="polite"></div>
+      </section>
       <!-- Seltenes: Nummern, Richtung, Währung, Wiederholen, Gewährleistung, Im Blick, Gehört -->
       <details id="m-more" class="d-more">
         <summary>Mehr Angaben</summary>
@@ -387,6 +410,11 @@
         <div class="note-add"><textarea id="m-note-text" rows="2" maxlength="2000" placeholder="z. B. Mit Versicherung telefoniert, Rückruf abwarten"></textarea>
           <button id="m-note-add" class="btn" type="button">Notiz hinzufügen</button></div>
       </div>
+      <!-- Verlauf (30.11.2026, app.js → renderHistory, Server app/history.py): lädt erst beim Aufklappen -->
+      <details id="m-history" class="d-more">
+        <summary>Verlauf</summary>
+        <ol id="m-history-list" class="history-list"></ol>
+      </details>
       <!-- Speichern schlug fehl: Grund, das Feld steht wieder auf dem gespeicherten Stand; „Erneut versuchen“ schickt die Änderung noch einmal -->
       <div id="m-error" class="d-error hidden" role="alert"><span id="m-error-text"></span>
         <button type="button" id="m-error-retry" class="linkish">Erneut versuchen</button></div>
@@ -413,7 +441,7 @@
     <div class="sgroup">
       <h3 class="sgroup-h">Konto &amp; Teilen</h3>
       <div class="sgroup-body">
-      <details class="sect">
+      <details class="sect" id="s-account-sect">
         <summary>Konto &amp; Geräte</summary>
         <div class="sect-body">
           <p id="s-demo-account" class="muted small hidden">In der Demo teilen sich alle dieses Konto – Name, Passwort und Geräte lassen sich hier nicht ändern.</p>
@@ -430,6 +458,12 @@
           <p class="muted small" style="margin-top:12px">Angemeldete Geräte</p>
           <div id="s-sessions"></div>
           <button id="s-sessions-revoke" class="btn">Alle anderen Geräte abmelden</button>
+          <!-- Anmelde-Dienst verknüpfen (OIDC): erst danach klappt die Anmeldung darüber – nie über gleiche Namen -->
+          <div id="s-oidc-row" class="hidden" style="margin-top:12px">
+            <p id="s-oidc-state" class="muted small" style="margin:0 0 6px"></p>
+            <button id="s-oidc-link" class="btn" type="button"></button>
+            <button id="s-oidc-unlink" class="btn ghost hidden" type="button">Verknüpfung lösen</button>
+          </div>
           <details id="s-delete" class="s-delete">
             <summary>Konto löschen …</summary>
             <p class="muted small">Löscht dein Konto mit allen deinen Dokumenten, Kontoumsätzen und Regeln endgültig – auch
@@ -883,6 +917,31 @@
           <div class="row">
             <button id="s-smtp-test" class="btn" type="button">Verbindung testen</button>
             <button id="s-smtp-save" class="primary" type="button">Speichern</button>
+          </div>
+        </div>
+      </details>
+      <details class="sect hidden" id="s-oidc">
+        <summary>Anmelde-Dienst (OIDC)</summary>
+        <div class="sect-body">
+          <p class="muted small">Für alle, die schon einen eigenen Anmelde-Dienst betreiben (Authentik, Authelia, Pocket ID,
+            Keycloak …). Danach steht auf der Anmeldeseite ein zusätzlicher Knopf. Jedes Konto verknüpft sich einmal selbst
+            (Einstellungen → Konto &amp; Geräte) – neue Konten entstehen darüber nicht, und gleiche Namen zählen nicht.
+            Die Passwort-Anmeldung bleibt.</p>
+          <p class="muted small" style="margin:0">Beim Anmelde-Dienst als Weiterleitungs-Adresse eintragen:</p>
+          <p style="margin:2px 0 8px"><code id="s-oidc-redirect"></code></p>
+          <p class="muted small" style="margin:0 0 8px">Dort als vertraulichen Client (mit Geheimnis) anlegen und festlegen, wer
+            sich anmelden darf – Pocket ID etwa lässt eine neue App erst zu, wenn unter „Zugriff“ alle Nutzer oder eine Gruppe
+            gewählt sind.</p>
+          <label><span class="k">Adresse des Anmelde-Dienstes (Aussteller)</span><input id="s-oidc-issuer" placeholder="https://auth.example.org" autocomplete="off"></label>
+          <div class="row">
+            <label style="flex:1"><span class="k">Client-ID</span><input id="s-oidc-client" autocomplete="off"></label>
+            <label style="flex:1"><span class="k">Client-Geheimnis</span><input id="s-oidc-secret" type="password" autocomplete="new-password" placeholder="leer lassen = unverändert"></label>
+          </div>
+          <label><span class="k">Name auf dem Knopf</span><input id="s-oidc-label" maxlength="40" placeholder="z. B. Pocket ID"></label>
+          <p id="s-oidc-info" class="muted small" style="margin:0"></p>
+          <div class="row" style="justify-content:flex-end">
+            <button id="s-oidc-off" class="btn ghost danger hidden" type="button">Ausschalten</button>
+            <button id="s-oidc-save" class="primary" type="button">Speichern</button>
           </div>
         </div>
       </details>

@@ -68,6 +68,10 @@ from . import yearly  # noqa: E402  Jährliche Kosten und Rücklagen-Topf (/bank
 app.include_router(yearly.router)
 from . import avatars  # noqa: E402  Profilbilder für Konten und Personen ohne Konto (25.11.2026)
 app.include_router(avatars.router)
+from . import history  # noqa: E402  Änderungsverlauf je Dokument (/documents/{id}/history, 30.11.2026)
+app.include_router(history.router)
+from . import oidc  # noqa: E402  Anmeldung über einen Anmelde-Dienst (/auth/oidc/…, /settings/oidc, 30.11.2026)
+app.include_router(oidc.router)
 from . import today as todaymod  # noqa: E402  Zusatzkarten für „Heute“ (/today/extras)
 app.include_router(todaymod.router)
 from . import updates  # noqa: E402  Hinweis auf neue Server-Versionen (25.11.2026)
@@ -264,7 +268,7 @@ def me(user: User = Depends(current_user)):
                 "WHERE p.from_user=?", (user.id,))
         ]
         needs_setup = con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
-        pq = con.execute("SELECT pay_qr, today_hidden FROM users WHERE id=?", (user.id,)).fetchone()
+        pq = con.execute("SELECT pay_qr, today_hidden, oidc_sub FROM users WHERE id=?", (user.id,)).fetchone()
     return {
         "id": user.id, "username": user.username, "display_name": user.display_name,
         "is_admin": user.is_admin, "show_partner_in_overview": user.show_partner_in_overview,
@@ -272,6 +276,9 @@ def me(user: User = Depends(current_user)):
         "shared_with_me": partners_in, "shared_by_me": partners_out, "needs_setup": needs_setup,
         "demo": config.DEMO, "pay_qr": bool(pq and pq["pay_qr"]),
         "today_hidden": [x for x in ((pq and pq["today_hidden"]) or "").split(",") if x in TODAY_SECTIONS],
+        # Eine KI darf Dokumente zum Fragen lesen: Web und App zeigen dann den Frage-Knopf im Dokument
+        "can_ask": bool(llm.usable("ask")),
+        "oidc_linked": bool(pq and pq["oidc_sub"]),   # mit dem Anmelde-Dienst verknüpft (app/oidc.py)
     }
 
 
@@ -667,6 +674,10 @@ def _doc_filter(con, user: User, q=None, tag=None, status=None, year=None, revie
         params.append(str(date_to)[:10])
     if review:
         where.append(REVIEW_SQL)
+        # Nur, was ich reparieren kann: eigene und Partner-Dokumente mit Schreibrecht (29.11.2026)
+        editable = auth.editable_owner_ids(con, user, auth.visible_owner_ids(con, user, "all"))
+        where.append(f"d.owner_id IN ({','.join('?' * len(editable)) or 'NULL'})")
+        params += editable
     if due:
         where.append("d.due_date IS NOT NULL AND COALESCE(d.due_done, 0) = 0 AND d.ext_pending=0")
     if warranty:   # Gewährleistung oder Garantie läuft noch
@@ -826,6 +837,26 @@ def ask_documents(body: AskIn, user: User = Depends(current_user)):
                           if user.id != 0 else None, lang=body.lang)
 
 
+class DocAskIn(BaseModel):
+    question: str
+    lang: Optional[str] = None
+
+
+@app.post("/documents/{doc_id}/ask")
+def ask_document(doc_id: int, body: DocAskIn, user: User = Depends(current_user)):
+    """Frage zu genau diesem Dokument (KI-Knopf in der Dokumentansicht): nur dessen Text und erkannte Angaben,
+    gleiche KI-Freigabe wie „Frag Papigator“. Wer das Dokument nicht sehen darf, bekommt 404."""
+    q = body.question.strip()
+    if len(q) < 3:
+        raise HTTPException(400, "Frage zu kurz")
+    if len(q) > 1000:
+        raise HTTPException(400, "Frage zu lang")
+    with connect() as con:
+        d = dict(get_doc(con, doc_id, user))
+    with worker.interactive_llm():
+        return askmod.ask_document(d, q, lang=body.lang)
+
+
 def assignable_users(con, user: User) -> list[dict]:
     """Nutzer, denen man Dokumente zuordnen darf: sich selbst und Partner mit Schreibrecht; Admins alle."""
     if user.is_admin or user.id == 0:
@@ -863,8 +894,13 @@ def set_owner(body: OwnerRequest, user: User = Depends(current_user)):
             if row["owner_id"] != user.id and body.owner_id not in (user.id, row["owner_id"]):
                 raise HTTPException(403, "Fremde Dokumente kannst du nur zu dir holen")
         marks = ",".join("?" * len(body.document_ids))
+        before = {r["id"]: r["owner_id"] for r in con.execute(f"SELECT id, owner_id FROM documents WHERE id IN ({marks})",
+                                                              body.document_ids)}
         con.execute(f"UPDATE documents SET owner_id=?, updated_at=datetime('now') WHERE id IN ({marks})",
                     (body.owner_id, *body.document_ids))
+        for i, old in before.items():
+            if old != body.owner_id:
+                history.add(con, i, user.id, "owner_id", old, body.owner_id)
         # Tags je Bestand: die Tags wandern als gleichnamige Tags in den neuen Bestand mit
         for i in body.document_ids:
             tagstore.move_doc(con, i, body.owner_id)
@@ -939,7 +975,8 @@ def review_count(scope: Optional[str] = None, user: User = Depends(current_user)
             return {"count": 0}
         if scope not in ("mine", "partner", "all"):
             scope = "all" if user.show_partner_in_overview else "mine"
-        owners = auth.visible_owner_ids(con, user, scope)
+        # Nur, was ich reparieren kann: Partner-Dokumente, die ich nur lesen darf, zählen nicht (29.11.2026)
+        owners = auth.editable_owner_ids(con, user, auth.visible_owner_ids(con, user, scope))
         if not owners:
             return {"count": 0}
         n = con.execute(
@@ -1156,6 +1193,7 @@ def update_document(doc_id: int, body: DocumentUpdate, user: User = Depends(curr
             sets = ", ".join(f"{k}=?" for k in fields)
             con.execute(f"UPDATE documents SET {sets}, updated_at=datetime('now') WHERE id=?",
                         (*fields.values(), doc_id))
+            history.record_fields(con, doc_id, user.id, row, fields)
             # Merken, was von Hand kam: eine späte oder nachgeholte KI-Erkennung überschreibt es nicht
             # nur, was sich wirklich geändert hat – ein Client, der alles mitschickt, sperrte sonst auch leere Felder
             changed = {k for k, v in fields.items() if k in row.keys() and row[k] != v}
@@ -1165,8 +1203,10 @@ def update_document(doc_id: int, body: DocumentUpdate, user: User = Depends(curr
                 processing.sender_title_without_ai(con, doc_id)   # Titel war nur ein Dateiname → „Absender · Datum“
             processing.learn_sender(con, row["owner_id"], fields["sender"])   # ohne KI: andere Briefe desselben Absenders mitnehmen
         if body.tags is not None:
+            tags_before = history.tag_names(con, doc_id)
             con.execute("DELETE FROM document_tags WHERE document_id=?", (doc_id,))
             set_tags(con, doc_id, body.tags)
+            history.record_tags(con, doc_id, user.id, tags_before)
         row = get_doc(con, doc_id, user)
         out = serialize(con, row, user)
         out["person_hints"] = family.person_hints(con, user, row)   # iOS übernimmt die Antwort als neues Detail
@@ -1182,6 +1222,7 @@ def delete_document(doc_id: int, permanent: bool = False, user: User = Depends(c
             con.execute("DELETE FROM documents WHERE id=?", (doc_id,))
         else:
             con.execute("UPDATE documents SET deleted_at=datetime('now') WHERE id=?", (doc_id,))
+            history.add(con, doc_id, user.id, "trash")
     if permanent:
         processing.doc_path(doc_id).unlink(missing_ok=True)
         processing.thumb_path(doc_id).unlink(missing_ok=True)
@@ -1193,6 +1234,7 @@ def accept_document(doc_id: int, user: User = Depends(current_user)):
     with connect() as con:
         get_doc(con, doc_id, user, edit=True)
         con.execute("UPDATE documents SET ext_pending=0 WHERE id=?", (doc_id,))
+        history.add(con, doc_id, user.id, "accepted")
         return serialize(con, get_doc(con, doc_id, user), user)
 
 
@@ -1201,6 +1243,7 @@ def restore_document(doc_id: int, user: User = Depends(current_user)):
     with connect() as con:
         get_doc(con, doc_id, user, edit=True)
         con.execute("UPDATE documents SET deleted_at=NULL WHERE id=?", (doc_id,))
+        history.add(con, doc_id, user.id, "restore")
         return serialize(con, get_doc(con, doc_id, user), user)
 
 

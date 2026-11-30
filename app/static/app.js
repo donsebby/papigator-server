@@ -230,7 +230,28 @@ function segKnob(seg) {
   if (window.ResizeObserver) new ResizeObserver(() => sync()).observe(seg);   // fette aktive Taste ändert die Breite – mitgleiten
   sync(false);
 }
-function showLogin() { layers.length = 0; show("#login"); $("#login-user").focus(); }
+function showLogin() { layers.length = 0; show("#login"); $("#login-user").focus(); renderLoginOidc(); }
+// Anmelde-Dienst (OIDC, 30.11.2026): Knopf nur, wenn eingerichtet; Rückmeldung aus /auth/oidc/callback steht im Hash
+const OIDC_MSG = () => ({
+  unknown: tr("Dieses Konto beim Anmelde-Dienst ist mit keinem Papigator-Konto verknüpft. Einmal mit Passwort anmelden und unter Einstellungen → Konto & Geräte verknüpfen."),
+  failed: tr("Der Anmelde-Dienst hat die Anmeldung nicht bestätigt."), cancelled: tr("Anmeldung abgebrochen."),
+  expired: tr("Anmeldung abgelaufen – bitte noch einmal."), off: tr("Die Anmeldung über den Anmelde-Dienst ist ausgeschaltet."),
+  taken: tr("Dieses Konto beim Anmelde-Dienst ist schon mit einem anderen Papigator-Konto verknüpft."),
+  linked: tr("Verknüpft – du kannst dich jetzt auch über den Anmelde-Dienst anmelden."),
+});
+function oidcHash(prefix) {
+  const m = location.hash.match(new RegExp(`^#${prefix}\\?oidc=([a-z]+)$`));
+  if (!m) return null;
+  history.replaceState(history.state, "", location.pathname + location.search);
+  return m[1];
+}
+async function renderLoginOidc() {
+  const msg = oidcHash("login");
+  if (msg) { $("#login-error").textContent = OIDC_MSG()[msg] || msg; $("#login-error").classList.remove("hidden"); }
+  const info = await fetch("/auth/oidc/info").then((r) => r.json()).catch(() => null);
+  $("#login-oidc").classList.toggle("hidden", !info?.enabled);
+  if (info?.enabled) $("#login-oidc").textContent = tr("Mit {name} anmelden", { name: info.label });
+}
 
 // ---------- Browser-Zurück für Ebenen (Einstellungen, Fragen, Dialoge) ----------
 // Alles, was sich wie eine eigene Seite oder ein Fenster über die Übersicht legt, bekommt einen
@@ -2743,11 +2764,105 @@ async function openDetail(id) {
   loadAssignees(d);
   $("#m-note-text").value = noteDrafts.get(id) || "";
   renderNotes(d);
+  resetDocAsk(d);
+  hideTagHint();
+  $("#m-history").open = false; $("#m-history-list").innerHTML = "";
   // Schon auf einem Dokument-Eintrag (Doppelklick, zweimal schnell getippt, Dokument aus einem Dokument): ersetzen statt
   // stapeln – sonst brauchte „Übersicht“/Zurück zwei Schritte (28.11.2026)
   if (history.state && history.state.id) history.replaceState({ id }, "", `#doc-${id}`);
   else history.pushState({ id }, "", `#doc-${id}`);
 }
+// ---------- Verlauf je Dokument (30.11.2026, Server GET /documents/{id}/history) ----------
+const HISTORY_FIELDS = () => ({
+  title: tr("Titel"), document_date: tr("Datum"), sender: tr("Absender"), amount: tr("Betrag"), currency: tr("Währung"),
+  due_date: tr("Frist"), due_note: tr("Wofür"), due_done: tr("Frist erledigt"), due_assignee: tr("Kümmert sich"),
+  due_repeat: tr("Frist wiederholen"), direction: tr("Betrag ist"), doc_kind: tr("Art"), recipient: tr("Empfänger"),
+  refund_state: tr("Erstattung"), no_date: tr("Hat kein Datum"), warranty_months: tr("Gewährleistung / Garantie"),
+  expires_on: tr("Gültig bis"), service_next: tr("Nächster Termin"), owner_id: tr("Gehört"), tags: tr("Tags"),
+  created: tr("Abgelegt"), ai: tr("Von der KI erkannt"), trash: tr("In den Papierkorb gelegt"),
+  restore: tr("Wiederhergestellt"), accepted: tr("Übernommen"),
+});
+function historyValue(field, v) {
+  if (v == null || v === "") return "";
+  if (["document_date", "due_date", "expires_on", "service_next"].includes(field)) return fmtDate(v);
+  if (field === "due_done" || field === "no_date") return v === "1" ? tr("ja") : tr("nein");
+  if (field === "amount") return Number(v).toLocaleString(LOC, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (field === "doc_kind") return state.kindLabels[v] || v;
+  if (field === "direction") return { out: tr("Ausgabe"), in: tr("Einnahme"), none: tr("keine Zahlung") }[v] || v;
+  if (field === "refund_state") return { open: tr("offen"), done: tr("erstattet"), none: tr("nicht einreichen") }[v] || v;
+  if (field === "due_repeat") return { monthly: tr("Monatlich"), quarterly: tr("Vierteljährlich"), yearly: tr("Jährlich") }[v] || v;
+  if (field === "warranty_months") return v === "0" ? tr("keine") : trn(Number(v), "1 Monat", "{n} Monate");
+  return v;
+}
+function historyWhen(at) {
+  const d = new Date(String(at).replace(" ", "T") + "Z");
+  return isNaN(d) ? at : d.toLocaleString(LOC, { dateStyle: "medium", timeStyle: "short" });
+}
+async function renderHistory() {
+  const d = state.current, list = $("#m-history-list");
+  if (!d) return;
+  list.innerHTML = `<li class="muted small">${esc(tr("Lädt …"))}</li>`;
+  let rows;
+  try { rows = await api(`/documents/${d.id}/history`); }
+  catch (e) { if (state.current?.id === d.id) list.innerHTML = `<li class="muted small">${esc(tr("Fehler: {msg}", { msg: e.message }))}</li>`; return; }
+  if (state.current?.id !== d.id) return;
+  const labels = HISTORY_FIELDS();
+  list.innerHTML = rows.map((r) => {
+    const label = labels[r.field] || r.field, o = historyValue(r.field, r.old), n = historyValue(r.field, r.new);
+    let what = label;
+    if (!["created", "ai", "trash", "restore", "accepted"].includes(r.field)) {
+      what = o && n ? `${label}: ${o} → ${n}` : n ? `${label}: ${n}` : tr("{label} entfernt ({old})", { label, old: o || "–" });
+    }
+    const who = r.actor === "ai" ? tr("KI") : r.who || "";
+    return `<li>${esc(what)}<span class="h-meta">${esc([historyWhen(r.at), who].filter(Boolean).join(" · "))}</span></li>`;
+  }).join("");
+}
+$("#m-history").addEventListener("toggle", () => { if ($("#m-history").open) renderHistory(); });
+
+// ---------- Zu diesem Dokument fragen (29.11.2026, Server POST /documents/{id}/ask) ----------
+// Nur dieses Dokument; gezeigt, wenn eine KI fürs Fragen eingetragen ist. Eine schon erkannte Frist steht sofort da,
+// die KI-Antwort (lokal 10–60 s) kommt darunter.
+let docAskSeq = 0;
+function resetDocAsk(d) {
+  docAskSeq++;
+  $("#m-ask").classList.toggle("hidden", !state.me?.can_ask || !d);
+  $("#m-ask-input").value = "";
+  for (const sel of ["#m-ask-known", "#m-ask-status", "#m-ask-answer"]) { $(sel).textContent = ""; $(sel).classList.add("hidden"); }
+  setDocAskBusy(false);
+}
+function setDocAskBusy(busy) {
+  for (const b of document.querySelectorAll("#m-ask button")) b.disabled = busy;
+}
+const DOC_ASK_DUE_Q = /\b(tun|machen|erledigen|bis wann|frist|zahlen|bezahlen|do|deadline|when|pay)\b/i;
+function docAskKnown(d, q) {
+  if (!d.due_date || !DOC_ASK_DUE_Q.test(q)) return "";
+  const what = d.due_note ? ` (${d.due_note})` : "";
+  return d.due_done ? tr("Frist in Papigator: {date}{what} – als erledigt markiert", { date: fmtDate(d.due_date), what })
+    : tr("Frist in Papigator: {date}{what}", { date: fmtDate(d.due_date), what });
+}
+async function docAsk(q) {
+  const d = state.current;
+  q = String(q || "").trim();
+  if (!d || q.length < 3) return;
+  const seq = ++docAskSeq, st = $("#m-ask-status"), an = $("#m-ask-answer"), kn = $("#m-ask-known");
+  const known = docAskKnown(d, q);
+  kn.textContent = known; kn.classList.toggle("hidden", !known);
+  st.textContent = tr("„{q}“ – Papigator liest das Dokument … (10–60 s)", { q }); st.classList.remove("hidden");
+  an.classList.add("hidden"); an.textContent = "";
+  setDocAskBusy(true);
+  try {
+    const r = await api(`/documents/${d.id}/ask`, json("POST", { question: q, lang: LANG }));
+    if (seq !== docAskSeq || state.current?.id !== d.id) return;   // inzwischen anderes Dokument oder neu gefragt
+    st.textContent = tr("„{q}“", { q }) + (r.partial ? " · " + tr("Langes Dokument – gelesen wurden Anfang, passende Stellen und Schluss") : "");
+    an.textContent = r.answer || ""; an.classList.toggle("muted", !!r.error); an.classList.remove("hidden");
+  } catch (err) {
+    if (seq === docAskSeq) st.textContent = tr("Fehler: {msg}", { msg: err.message });
+  } finally {
+    if (seq === docAskSeq) setDocAskBusy(false);
+  }
+}
+for (const b of document.querySelectorAll("#m-ask .d-ask-chips .chip")) b.onclick = () => docAsk(tr(b.dataset.q));
+$("#m-ask-form").onsubmit = (e) => { e.preventDefault(); docAsk($("#m-ask-input").value); };
 // Breit: PDF links eingebettet. Handy: nur das erste Blatt als Vorschau (antippen öffnet das PDF) – kein iframe laden
 function setDetailPdf(d) {
   const phone = phoneDetail.matches;
@@ -3079,7 +3194,7 @@ meta.addEventListener("focusin", (e) => {
 // Enter: Feld fertig (speichert); Esc: Änderung im Feld zurücknehmen, ohne das Dokument zu schließen
 meta.addEventListener("keydown", (e) => {
   const t = e.target;
-  if (!t.matches("input:not([type=checkbox]), textarea") || t.id === "m-tag-input" || t.id === "m-note-text" || e.isComposing) return;
+  if (!t.matches("input:not([type=checkbox]), textarea") || t.id === "m-tag-input" || t.id === "m-note-text" || t.id === "m-ask-input" || e.isComposing) return;
   if (e.key === "Enter") { e.preventDefault(); t.blur(); }
   else if (e.key === "Escape") {
     e.preventDefault();
@@ -3096,7 +3211,8 @@ meta.addEventListener("keydown", (e) => {
 });
 // Personen ohne Konto (Familie): eigene kleine Zeile über den Feldern. Passt der Empfänger zu einer Person, deren
 // Ordner fehlt (Server: family.person_hints – nur mit Schreibrecht, nur bekannte Namen), steht dort ein Vorschlag.
-// Nie automatisch; „Nein“ merkt sich dieser Browser für dieses Dokument.
+// Nie automatisch; „Nein“ merkt sich der Server für dieses Konto (30.11.2026, POST …/person/no) – die Liste im Browser
+// bleibt für ältere „Nein“ und sofortiges Ausblenden.
 function personHintOff(docId, tagId) {
   try { return (JSON.parse(localStorage.getItem("pg.personHintNo") || "[]")).includes(`${docId}:${tagId}`); } catch { return false; }
 }
@@ -3123,7 +3239,12 @@ $("#m-persons").addEventListener("click", async (e) => {
   const d = state.current;
   const add = e.target.closest("[data-person-add]"), no = e.target.closest("[data-person-no]");
   if (!d || !(add || no)) return;
-  if (no) { personHintNo(d.id, Number(no.dataset.personNo)); renderDocPersons(d); return; }
+  if (no) {
+    const tagId = Number(no.dataset.personNo);
+    personHintNo(d.id, tagId); renderDocPersons(d);
+    api(`/documents/${d.id}/person/no`, json("POST", { tag_id: tagId })).catch(() => {});
+    return;
+  }
   add.disabled = true;
   try {
     const fresh = await api(`/documents/${d.id}/person`, json("POST", { tag_id: Number(add.dataset.personAdd) }));
@@ -3347,6 +3468,41 @@ $("#s-smtp-test").onclick = async () => {
     st.className = "small " + (r.ok ? "ok" : "error"); st.textContent = r.ok ? (r.login ? tr("Verbunden und angemeldet.") : tr("Verbunden (ohne Anmeldung – Benutzer und Passwort fehlen).")) : r.error;
   } catch (err) { st.className = "small error"; st.textContent = tr("Fehler: {msg}", { msg: err.message }); }
 };
+// ---------- Anmelde-Dienst (OIDC): Verknüpfen im Konto, Einstellungen für Admins ----------
+async function renderOidcAccount(me) {
+  const info = me.demo ? null : await fetch("/auth/oidc/info").then((r) => r.json()).catch(() => null);
+  $("#s-oidc-row").classList.toggle("hidden", !info?.enabled);
+  if (!info?.enabled) return;
+  $("#s-oidc-state").textContent = me.oidc_linked ? tr("Mit {name} verknüpft – Anmelden geht auch darüber.", { name: info.label })
+    : tr("Noch nicht mit {name} verknüpft.", { name: info.label });
+  $("#s-oidc-link").textContent = me.oidc_linked ? tr("Neu verknüpfen") : tr("Mit {name} verknüpfen", { name: info.label });
+  $("#s-oidc-unlink").classList.toggle("hidden", !me.oidc_linked);
+}
+$("#s-oidc-link").onclick = () => { location.href = "/auth/oidc/start?mode=link"; };
+$("#s-oidc-unlink").onclick = async () => {
+  try { await api("/auth/oidc/link", { method: "DELETE" }); state.me = await api("/auth/me"); renderOidcAccount(state.me); toast(tr("Verknüpfung gelöst")); }
+  catch (e) { toast(tr("Fehler: {msg}", { msg: e.message })); }
+};
+function renderOidcAdmin(c) {
+  $("#s-oidc-redirect").textContent = c.redirect_uri;
+  $("#s-oidc-issuer").value = c.issuer || "";
+  $("#s-oidc-client").value = c.client_id || "";
+  $("#s-oidc-secret").value = "";
+  $("#s-oidc-secret").placeholder = c.has_secret ? tr("gespeichert – leer lassen = unverändert") : "";
+  $("#s-oidc-label").value = c.label || "";
+  $("#s-oidc-info").textContent = c.enabled ? trn(c.linked, "Eingeschaltet · 1 Konto verknüpft", "Eingeschaltet · {n} Konten verknüpft") : tr("Ausgeschaltet");
+  $("#s-oidc-off").classList.toggle("hidden", !c.enabled);
+}
+$("#s-oidc-save").onclick = async () => {
+  const body = { issuer: $("#s-oidc-issuer").value.trim(), client_id: $("#s-oidc-client").value.trim(), label: $("#s-oidc-label").value.trim() };
+  if ($("#s-oidc-secret").value) body.client_secret = $("#s-oidc-secret").value;
+  try { renderOidcAdmin(await api("/settings/oidc", json("PATCH", body))); toast(tr("Gespeichert")); renderOidcAccount(state.me); }
+  catch (e) { toast(tr("Fehler: {msg}", { msg: e.message }), 6000); }
+};
+$("#s-oidc-off").onclick = async () => {
+  try { renderOidcAdmin(await api("/settings/oidc", json("PATCH", { clear_secret: true }))); toast(tr("Anmelde-Dienst ausgeschaltet")); renderOidcAccount(state.me); }
+  catch (e) { toast(tr("Fehler: {msg}", { msg: e.message })); }
+};
 $("#s-smtp-save").onclick = async () => {
   try { renderSmtp(await api("/settings/smtp", json("PATCH", smtpForm()))); toast(tr("Mail-Versand gespeichert")); }
   catch (err) { const st = $("#s-smtp-status"); st.className = "small error"; st.textContent = err.message; }
@@ -3457,12 +3613,53 @@ function saveTags(names) {
   renderMetaTags(names);   // gleich zeigen; die Antwort des Servers bestätigt
   saveDoc({ tags: names }, ["tags"]).then(() => loadTags());
 }
-function addTypedTag(input) {
+function addTypedTag(input, force = false) {
   const v = input.value.trim(); if (!v) return;
   const names = $("#m-tags")._names || [];
+  // Neuer Name, der fast wie ein vorhandener aussieht („Versicherng“): erst fragen (30.11.2026)
+  const near = force ? null : similarTag(v, state.tags);
+  if (near) { showTagHint(v, near); return; }   // auch wenn er schon dran ist: „nehmen“ legt dann nichts doppelt an
+  hideTagHint();
   input.value = "";
   if (!names.some((n) => n.toLowerCase() === v.toLowerCase())) saveTags([...names, v]);
 }
+// Tippfehler bei Tags: Abstand (Damerau-Levenshtein, Groß/Klein egal) zu vorhandenen Tags; kurze Namen höchstens
+// 1, längere höchstens 2 Zeichen. Nur Zahlen verschieden („2025“/„2026“) zählt nicht. Gleiche Regel in der App
+// (TagSimilarity.swift).
+function tagDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    const c = a[i - 1] === b[j - 1] ? 0 : 1;
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+function similarTag(name, tags) {
+  const v = name.trim().toLowerCase();
+  if (v.length < 4 || tags.some((t) => t.name.toLowerCase() === v)) return null;
+  const letters = (s) => s.replace(/[0-9\s]/g, "");
+  let best = null;
+  for (const t of tags) {
+    const n = t.name.toLowerCase();
+    if (/\d/.test(v + n) && letters(v) === letters(n)) continue;
+    const max = Math.min(v.length, n.length) <= 5 ? 1 : 2;
+    const dist = tagDistance(v, n);
+    if (dist <= max && (!best || dist < best.dist || (dist === best.dist && (t.count || 0) > (best.t.count || 0)))) best = { t, dist };
+  }
+  return best ? best.t.name : null;
+}
+function showTagHint(typed, near) {
+  $("#m-tag-hint-text").textContent = tr("Meinst du „{name}“?", { name: near });
+  $("#m-tag-hint-use").textContent = tr("„{name}“ nehmen", { name: near });
+  $("#m-tag-hint-new").textContent = tr("„{name}“ neu anlegen", { name: typed });
+  $("#m-tag-hint-use").onclick = () => { $("#m-tag-input").value = near; addTypedTag($("#m-tag-input"), true); };
+  $("#m-tag-hint-new").onclick = () => { $("#m-tag-input").value = typed; addTypedTag($("#m-tag-input"), true); };
+  $("#m-tag-hint").classList.remove("hidden");
+}
+function hideTagHint() { $("#m-tag-hint").classList.add("hidden"); }
+
 $("#m-tag-input").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   e.preventDefault();
@@ -3471,6 +3668,7 @@ $("#m-tag-input").addEventListener("keydown", (e) => {
 // Aus der Vorschlagsliste gewählt (Klick/Tipp): gleich übernehmen, ohne Enter (28.11.2026). Der Browser meldet die Wahl
 // als Eingabe ohne Tipp-Art (Firefox) bzw. „insertReplacementText“ (Chrome/Safari); getippte Namen warten auf Enter.
 $("#m-tag-input").addEventListener("input", (e) => {
+  hideTagHint();
   if (e.inputType && e.inputType !== "insertReplacementText") return;
   const v = e.target.value.trim().toLowerCase();
   if (v && state.tags.some((t) => t.name.toLowerCase() === v)) addTypedTag(e.target);
@@ -3792,6 +3990,9 @@ async function openSettings() {
   $("#s-mail").classList.toggle("hidden", !me.is_admin);
   if (me.is_admin) renderMail();
   $("#s-smtp").classList.toggle("hidden", !me.is_admin || !!me.demo);
+  $("#s-oidc").classList.toggle("hidden", !me.is_admin || !!me.demo);
+  if (me.is_admin && !me.demo) api("/settings/oidc").then(renderOidcAdmin).catch(() => {});
+  renderOidcAccount(me);
   if (me.is_admin && !me.demo) api("/settings/smtp").then(renderSmtp).catch(() => {});
   const ib = await api("/settings/inbox");
   $("#s-inbox").innerHTML = `<div class="list-row"><span>${esc(tr("FTP-Dienst"))}</span><span class="muted small">${ib.ftp ? esc(tr("installiert")) : esc(tr("nicht gefunden"))}</span><span class="spacer"></span><span class="muted small">${esc(tr("alle {n} s", { n: ib.poll_seconds }))}</span></div>` +
@@ -4076,6 +4277,8 @@ $("#s-ai-save").onclick = async () => {
   }
   renderLlmCloud(cfg);
   toast(tr("KI-Einstellungen gespeichert"));
+  // KI an/aus: „Zu diesem Dokument fragen“ gleich passend zeigen
+  api("/auth/me").then((me) => { state.me = me; }).catch(() => {});
 };
 $("#s-storage-save").onclick = async () => {
   await api("/settings", json("PATCH", {
@@ -4876,5 +5079,7 @@ function fmtDate(s) {
     const h = await fetch("/ping").then((r) => r.json());
     if (h.needs_setup) { show("#setup"); return; }
     await api("/auth/me"); enterMain();
+    const linkMsg = oidcHash("settings");   // Rücksprung vom Verknüpfen
+    if (linkMsg) { toast(OIDC_MSG()[linkMsg] || linkMsg, 6000); openSettingsSection("s-account-sect"); }
   } catch { showLogin(); }
 })();

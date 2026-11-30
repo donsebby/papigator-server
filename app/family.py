@@ -262,12 +262,28 @@ def person_hints(con, user: User, row) -> list[dict]:
     if not rec or row["ext_pending"] or row["deleted_at"] or not auth.can_edit(con, user, row["owner_id"]):
         return []
     have = {r[0] for r in con.execute("SELECT tag_id FROM document_tags WHERE document_id=?", (row["id"],))}
+    # Schon mit „Nein“ beantwortet – gilt nur für dieses Konto (30.11.2026)
+    have |= {r[0] for r in con.execute("SELECT tag_id FROM person_hint_no WHERE user_id=? AND document_id=?",
+                                       (user.id, row["id"]))}
     return [{"id": p["id"], "name": p["name"]} for p in _known_persons(con, user)
             if p["id"] not in have and _name_in(p["name"], rec)]
 
 
 class PersonTagIn(BaseModel):
     tag_id: int
+
+
+@router.post("/documents/{doc_id}/person/no", status_code=204)
+def decline_person_hint(doc_id: int, body: PersonTagIn, user: User = Depends(current_user)):
+    """„Nein“ zum Personen-Vorschlag: für dieses Konto merken (der Partner sieht den Vorschlag weiter). Gleiche
+    Voraussetzungen wie der Vorschlag selbst: Schreibrecht und eine Person, die ich kenne."""
+    from .main import get_doc
+    with connect() as con:
+        get_doc(con, doc_id, user, edit=True)
+        if body.tag_id not in {p["id"] for p in _known_persons(con, user)}:
+            raise HTTPException(404, "Person nicht gefunden")
+        con.execute("INSERT OR IGNORE INTO person_hint_no(user_id, document_id, tag_id) VALUES (?,?,?)",
+                    (user.id, doc_id, body.tag_id))
 
 
 @router.post("/documents/{doc_id}/person")
@@ -279,8 +295,11 @@ def add_person_to_document(doc_id: int, body: PersonTagIn, user: User = Depends(
         row = get_doc(con, doc_id, user, edit=True)
         if body.tag_id not in {p["id"] for p in _known_persons(con, user)}:
             raise HTTPException(404, "Person nicht gefunden")
+        from . import history
+        tags_before = history.tag_names(con, doc_id)
         con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) VALUES (?,?,'user')", (doc_id, body.tag_id))
         con.execute("UPDATE document_tags SET source='user' WHERE document_id=? AND tag_id=? AND source='parent'", (doc_id, body.tag_id))
+        history.record_tags(con, doc_id, user.id, tags_before)
         if row["ext_pending"]:
             con.execute("UPDATE documents SET ext_pending=0 WHERE id=?", (doc_id,))   # wie PATCH: angesehen
         con.execute("UPDATE documents SET updated_at=datetime('now') WHERE id=?", (doc_id,))

@@ -1186,7 +1186,24 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 .d-ics { display: inline-flex; color: var(--muted); padding: 3px; border-radius: 8px; }
 .d-ics:hover { color: var(--text); background: var(--surface-solid); }
 .d-tags { display: flex; flex-direction: column; gap: 4px; }
+/* Zu diesem Dokument fragen (29.11.2026) */
+.d-ask { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 18px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.d-ask.hidden { display: none; }
+.d-ask-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.d-ask-chips .chip { font: inherit; font-size: 13px; cursor: pointer; }
+.d-ask-chips .chip:disabled { opacity: .55; cursor: default; }
+.d-ask-form { display: flex; gap: 8px; margin: 0; }
+.d-ask-form input { flex: 1; min-width: 0; }
+.d-ask-known { margin: 0; font-size: 14px; }
+.d-ask .ask-answer.muted { color: var(--muted); }
 .d-tags .chips { margin: 0; }
+.tag-hint { margin: 2px 0 0; font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.tag-hint.hidden { display: none; }
+/* Verlauf je Dokument (30.11.2026) */
+.history-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.history-list li { font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.history-list .h-meta { display: block; color: var(--muted); font-size: 12px; }
 .d-tags .chip .x { border: 0; background: none; padding: 0 0 0 2px; font-size: 12px; color: inherit; cursor: pointer; }
 .d-tags #m-tag-input { padding: 7px 12px; border-radius: 999px; font-size: 14px; max-width: 320px; }
 /* Mehr Angaben: Seltenes in einer aufklappbaren Gruppe */
@@ -1303,3 +1320,7 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 /* Weiß auf hellem Akzent (Dunkelmodus) war kaum lesbar */
 .m-choice.sug { background: var(--fill); }
 #s-llm-result.ok { color: var(--link); }
+
+/* Anmelde-Dienst auf der Anmeldeseite (30.11.2026) */
+.login-oidc { display: flex; justify-content: center; text-decoration: none; }
+.login-oidc.hidden { display: none; }

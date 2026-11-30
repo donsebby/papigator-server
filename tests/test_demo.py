@@ -239,6 +239,7 @@ REVIEWED_ALLOWED = {
     ("POST", "/documents/merge"),             # Größe der Quellen und Tageslimit
     ("POST", "/documents/{doc_id}/reprocess"),  # OCR/KI erneut: Tageslimit
     ("POST", "/ask"),                         # ohne KI-Server bricht das freundlich ab
+    ("POST", "/documents/{doc_id}/ask"),      # ebenso; liest nur, Rechte wie beim Öffnen
     ("POST", "/documents/owner"),
     ("PATCH", "/documents/{doc_id}"),
     ("POST", "/due/assign"),
@@ -253,6 +254,9 @@ REVIEWED_ALLOWED = {
     ("POST", "/duplicates/ignore"),
     ("POST", "/persons"), ("DELETE", "/persons/{tag_id}"),
     ("POST", "/documents/{doc_id}/person"),   # Person ans Dokument hängen: wie Tags per PATCH, nur bearbeitbare
+    ("POST", "/auth/oidc/exchange"),          # Anmelde-Dienst ist in der Demo aus – es gibt keine Codes
+    ("DELETE", "/auth/oidc/link"),            # löst nur die eigene Verknüpfung
+    ("POST", "/documents/{doc_id}/person/no"),  # „Nein“ zum Vorschlag: nur für dieses Konto, nur bearbeitbare
     ("POST", "/emergency/documents"), ("DELETE", "/emergency/documents/{doc_id}"),
     ("POST", "/bank/import"),                 # in der Demo bis 1 MB je Datei und bank.DEMO_MAX_TX Buchungen insgesamt
     ("PATCH", "/bank/accounts/{account_id}"),  # Name, wer mitsieht – lässt sich zurückstellen

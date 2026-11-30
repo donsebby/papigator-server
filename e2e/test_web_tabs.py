@@ -592,3 +592,165 @@ def test_paperless_import_trial_then_import(page):
     assert mine[0]["sender"] == "Paperless Stadtwerke"
     page.go_back()
     _drop(page, *[d["id"] for d in mine])
+
+
+# ---------- Zu diesem Dokument fragen (29.11.2026) ----------
+
+def _can_ask(page, on: bool):
+    """/auth/me mit can_ask (im e2e-Server ist keine KI eingetragen)."""
+    def handle(route):
+        r = route.fetch()
+        body = r.json()
+        body["can_ask"] = on
+        route.fulfill(response=r, body=json.dumps(body))
+    page.route(re.compile(r"/auth/me$"), handle)
+    page.reload()
+    page.wait_for_selector(".card")
+
+
+def test_detail_ask_about_this_document(page):
+    """Ohne KI kein Fragefeld; mit KI: Vorschlag antippen fragt nur dieses Dokument, eine erkannte Frist steht sofort
+    da, die Antwort darunter; eigene Frage per Enter; ein anderes Dokument startet leer."""
+    doc = _upload(page, "Frage Stromrechnung", "2026-11-02")
+    _patch(page, doc, {"due_date": "2026-12-15", "due_note": "Zahlungsziel"})
+    other = _upload(page, "Frage Anderes", "2026-10-01")
+    page.reload()
+    _open(page, "Frage Stromrechnung")
+    hidden(page, "#m-ask")
+    page.click("#back-btn")
+
+    asks = []
+
+    def handle(route):
+        asks.append((route.request.url, route.request.post_data_json))
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"answer": "Du musst 84,20 € bis 15.12.2026 zahlen.", "lang": "de"}))
+    page.route(re.compile(r"/documents/\d+/ask$"), handle)
+    _can_ask(page, True)
+    _open(page, "Frage Stromrechnung")
+    shown(page, "#m-ask")
+    page.locator("#m-ask .chip", has_text="Muss ich etwas tun?").click()
+    expect(page.locator("#m-ask-answer")).to_have_text("Du musst 84,20 € bis 15.12.2026 zahlen.")
+    expect(page.locator("#m-ask-known")).to_contain_text("15.12.2026 (Zahlungsziel)")
+    expect(page.locator("#m-ask-status")).to_have_text("„Muss ich etwas tun?“")
+    assert asks == [(asks[0][0], {"question": "Muss ich etwas tun?", "lang": "de"})]
+    assert asks[0][0].endswith(f"/documents/{doc}/ask")
+    # Eigene Frage ohne Frist-Bezug: keine Frist-Zeile
+    page.fill("#m-ask-input", "Wer hat das geschickt?")
+    page.press("#m-ask-input", "Enter")
+    expect(page.locator("#m-ask-status")).to_have_text("„Wer hat das geschickt?“")
+    hidden(page, "#m-ask-known")
+    assert asks[-1][1]["question"] == "Wer hat das geschickt?"
+    # Anderes Dokument: leer
+    page.click("#back-btn")
+    _open(page, "Frage Anderes")
+    shown(page, "#m-ask")
+    hidden(page, "#m-ask-answer")
+    expect(page.locator("#m-ask-input")).to_have_value("")
+    assert other
+    page.click("#back-btn")
+    _drop(page, doc, other)
+
+
+def test_tag_typo_asks_before_creating(page):
+    """Tippfehler bei Tags (30.11.2026): fast gleicher neuer Name → „Meinst du …?“; vorhandenen nehmen oder bewusst neu;
+    Jahreszahlen sind keine Tippfehler."""
+    a = _upload(page, "Tippfehler Vorlage", "2026-02-02")
+    _patch(page, a, {"tags": ["Versicherung", "2025"]})
+    b = _upload(page, "Tippfehler Ziel", "2026-02-03")
+    page.reload()
+    _open(page, "Tippfehler Ziel")
+    page.fill("#m-tag-input", "Versicherng")
+    page.press("#m-tag-input", "Enter")
+    shown(page, "#m-tag-hint")
+    expect(page.locator("#m-tag-hint-text")).to_have_text("Meinst du „Versicherung“?")
+    page.click("#m-tag-hint-use")
+    hidden(page, "#m-tag-hint")
+    expect(page.locator("#m-tags")).to_contain_text("Versicherung")
+    # Bewusst neu anlegen
+    page.fill("#m-tag-input", "Versichrung")
+    page.press("#m-tag-input", "Enter")
+    shown(page, "#m-tag-hint")
+    page.click("#m-tag-hint-new")
+    expect(page.locator("#m-tags")).to_contain_text("Versichrung")
+    # Jahreszahl: ohne Nachfrage
+    page.fill("#m-tag-input", "2026")
+    page.press("#m-tag-input", "Enter")
+    hidden(page, "#m-tag-hint")
+    expect(page.locator("#m-tags")).to_contain_text("2026")
+    page.wait_for_timeout(400)
+    tags = page.evaluate(f"fetch('/documents/{b}').then(r => r.json()).then(d => d.tags.map(t => t.name))")
+    assert sorted(tags) == ["2026", "Versicherung", "Versichrung"], tags
+    page.click("#back-btn")
+    _drop(page, a, b)
+
+
+def test_detail_history_lists_changes(page):
+    """Verlauf (30.11.2026): lädt beim Aufklappen, zeigt Änderung mit altem → neuem Wert, Person und „Abgelegt“."""
+    doc = _upload(page, "Verlauf Probe", "2026-03-04")
+    _patch(page, doc, {"due_date": "2026-12-15"})
+    page.reload()
+    _open(page, "Verlauf Probe")
+    page.locator("#m-history summary").click()
+    items = page.locator("#m-history-list li")
+    expect(items.first).to_contain_text("Frist: 15.12.2026")
+    expect(page.locator("#m-history-list")).to_contain_text("Datum: 04.03.2026")
+    expect(items.last).to_contain_text("Abgelegt")
+    page.fill("#m-title", "Verlauf geändert")
+    page.press("#m-title", "Enter")
+    page.wait_for_timeout(500)
+    page.locator("#m-history summary").click()          # zu
+    page.locator("#m-history summary").click()          # auf: neu geladen
+    expect(items.first).to_contain_text("Titel: Verlauf Probe → Verlauf geändert")
+    page.click("#back-btn")
+    _drop(page, doc)
+
+
+def test_oidc_button_messages_and_settings(page, browser, server):
+    """Anmelde-Dienst (OIDC, 30.11.2026): Knopf auf der Anmeldeseite nur, wenn eingerichtet; Rückmeldung aus dem Hash;
+    Verknüpfen im Konto; Admin-Bereich speichert. Der Anmelde-Dienst selbst ist hier nur vorgetäuscht (page.route)."""
+    info = {"enabled": True, "label": "Pocket ID"}
+    ctx = browser.new_context(base_url=server, locale="de-DE")
+    anon = ctx.new_page()
+    anon.goto("/app/")
+    anon.wait_for_selector("#login:not(.hidden)")
+    hidden(anon, "#login-oidc")                                   # nicht eingerichtet: kein Knopf
+    anon.route(re.compile(r"/auth/oidc/info$"), lambda r: r.fulfill(status=200, content_type="application/json",
+                                                                     body=json.dumps(info)))
+    anon.goto("/app/#login?oidc=unknown")
+    anon.reload()
+    shown(anon, "#login-oidc")
+    expect(anon.locator("#login-oidc")).to_have_text("Mit Pocket ID anmelden")
+    expect(anon.locator("#login-oidc")).to_have_attribute("href", "/auth/oidc/start")
+    expect(anon.locator("#login-error")).to_contain_text("mit keinem Papigator-Konto verknüpft")
+    assert "oidc" not in anon.evaluate("location.hash")
+    ctx.close()
+
+    # Angemeldet: Verknüpfen im Konto, Admin-Bereich
+    page.route(re.compile(r"/auth/oidc/info$"), lambda r: r.fulfill(status=200, content_type="application/json",
+                                                                     body=json.dumps(info)))
+    patches = []
+
+    def settings(route):
+        if route.request.method == "PATCH":
+            patches.append(route.request.post_data_json)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({
+            "issuer": "https://auth.example.org", "client_id": "papigator", "has_secret": True, "label": "Pocket ID",
+            "redirect_uri": "http://papigator.test/auth/oidc/callback", "enabled": True, "linked": 0}))
+    page.route(re.compile(r"/settings/oidc$"), settings)
+    page.click("#settings-btn")
+    page.locator("#s-account-sect > summary").click()
+    shown(page, "#s-oidc-row")
+    expect(page.locator("#s-oidc-link")).to_have_text("Mit Pocket ID verknüpfen")
+    hidden(page, "#s-oidc-unlink")
+    sect = page.locator("#s-oidc")
+    shown(page, "#s-oidc")
+    sect.locator("> summary").click()
+    expect(page.locator("#s-oidc-redirect")).to_have_text("http://papigator.test/auth/oidc/callback")
+    expect(page.locator("#s-oidc-issuer")).to_have_value("https://auth.example.org")
+    expect(page.locator("#s-oidc-info")).to_have_text("Eingeschaltet · 0 Konten verknüpft")
+    page.fill("#s-oidc-label", "Mein Login")
+    page.click("#s-oidc-save")
+    expect(page.locator(".toast").last).to_contain_text("Gespeichert")
+    assert patches == [{"issuer": "https://auth.example.org", "client_id": "papigator", "label": "Mein Login"}], patches
+    page.keyboard.press("Escape")

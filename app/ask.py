@@ -877,3 +877,112 @@ def suggest_sender_merges(senders: list[dict]) -> list[dict]:
                 g["sources"] = [s for s in g["sources"] if s is not b] + [g["target"]]
                 g["target"] = b
     return groups
+
+
+# ---------- Frage zu einem Dokument (Knopf in der Dokumentansicht, 29.11.2026) ----------
+
+DOC_PROMPT = """Du beantwortest eine Frage zu genau einem Dokument aus einer privaten Ablage. Unten stehen die Angaben,
+die Papigator dazu erkannt hat, und der Text des Dokuments.
+Regeln:
+- Antworte auf Deutsch, kurz und konkret, in einfacher Sprache, und sprich die Person mit „du“ an. Höchstens ein paar
+  Sätze oder eine kurze Liste mit „- “.
+- Stütze dich nur auf dieses Dokument. Nenne Zahlen, Nummern, Beträge und Daten exakt so, wie sie im Text stehen.
+- Steht die Antwort nicht im Dokument, sag das klar. Rate nicht und erfinde nichts.
+- Fragt jemand, ob etwas zu tun ist: Nenne nur, was das Dokument wirklich verlangt (zahlen, unterschreiben,
+  zurücksenden, antworten, einen Termin wahrnehmen, kündigen bis …) mit Frist. Verlangt es nichts, sag, dass im
+  Dokument nichts zu tun steht. Ist die Frist in Papigator als erledigt markiert, sag das dazu.
+- Heute ist der {today}. Liegt eine Frist in der Vergangenheit, sag, dass sie abgelaufen ist.
+
+Angaben aus Papigator:
+{head}
+
+Text des Dokuments:
+{body}
+
+Frage: {question}"""
+
+_DOC_TEXTS = {
+    "empty": {"de": "Zu diesem Dokument gibt es noch keinen Text, den die KI lesen könnte (OCR läuft vielleicht noch).",
+              "en": "There is no text for this document yet that the AI could read (OCR may still be running)."},
+}
+DOC_PARTIAL_NOTE = ("(Das Dokument ist lang – unten stehen nur Anfang, passende Stellen und Schluss, getrennt durch „…“. "
+                    "Findest du die Antwort darin nicht, sag, dass sie in den gelesenen Teilen nicht steht – schließe "
+                    "daraus nicht, dass es sie nicht gibt, und sag nie, es sei nichts zu tun.)\n")
+DOC_HEAD_CHARS = 6000     # Anfang immer mit: Briefkopf, Betreff, Zahlungsziel stehen fast immer vorn
+
+
+def _iso_de(v: str) -> str:
+    try:
+        return _de(dt.date.fromisoformat(v))
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _doc_head(d: dict) -> str:
+    lines = [f"Titel: {d['title']}"]
+    if d.get("document_date"):
+        lines.append(f"Datum: {d['document_date']}")
+    if d.get("sender"):
+        lines.append(f"Absender: {d['sender']}")
+    kind = _kind_head(d)
+    if kind:
+        lines.append("Erkannt: " + kind.strip(" []"))
+    if d.get("amount") is not None:
+        lines.append(f"Betrag: {_eur_text(d['amount'], d.get('currency'))}")
+    if d.get("due_date"):
+        due = f"Frist: {_iso_de(d['due_date'])}"
+        if d.get("due_note"):
+            due += f" ({d['due_note']})"
+        if d.get("due_done"):
+            due += " – in Papigator als erledigt markiert"
+        lines.append(due)
+    if d.get("warranty_until"):
+        what = "Garantie" if d.get("warranty_kind") == "garantie" else "Gewährleistung"
+        lines.append(f"{what} bis {_iso_de(d['warranty_until'])}")
+    if d.get("summary"):
+        lines.append(f"Zusammenfassung: {d['summary']}")
+    return "\n".join(lines)
+
+
+# Wörter, an denen in Briefen steht, was zu tun ist – bei langen Dokumenten immer mitsuchen, auch wenn die Frage
+# nur „Muss ich etwas tun?“ lautet (sonst sähe die KI zufällige Stellen und schlösse auf „nichts zu tun“)
+_ACTION_WORDS = ["zahlen", "zahlbar", "überweisen", "fällig", "Frist", "spätestens", "unterschreiben", "Unterschrift",
+                 "zurücksenden", "einreichen", "vorlegen", "kündigen", "Kündigung", "Widerspruch", "Einspruch", "Mahnung"]
+DOC_TAIL_CHARS = 3000     # Schluss immer mit: Fristen und Zahlungsaufforderungen stehen oft am Ende
+
+
+def _doc_body(text: str, question: str) -> tuple[str, bool]:
+    """(Text für die KI, nur Auszüge?). Kurze Dokumente ganz; lange als Anfang, Stellen mit Wörtern der Frage und
+    Handlungswörtern, und Schluss."""
+    if len(text) <= CONTEXT_CHARS:
+        return text, False
+    words = [w for w in re.findall(r"[A-Za-zÄÖÜäöüß0-9-]{4,}", question) if w.lower() not in _NOT_KEYWORDS]
+    middle = text[DOC_HEAD_CHARS:-DOC_TAIL_CHARS]
+    room = CONTEXT_CHARS - DOC_HEAD_CHARS - DOC_TAIL_CHARS
+    spots = _snippets(middle, words + _ACTION_WORDS, room)
+    return text[:DOC_HEAD_CHARS] + "\n…\n" + spots + "\n…\n" + text[-DOC_TAIL_CHARS:], True
+
+
+def ask_document(d: dict, question: str, lang: str | None = None, today: dt.date | None = None) -> dict:
+    """Eine Frage zu genau diesem Dokument (d = Zeile aus documents). Die Rechte prüft der Aufrufer."""
+    lang = question_lang(question, lang)
+    if not llm.usable("ask"):
+        return {"answer": _t("off", lang), "error": True, "lang": lang}
+    text = (d.get("text") or "").strip()
+    if not text:
+        return {"answer": _DOC_TEXTS["empty"]["en" if lang == "en" else "de"], "error": True, "lang": lang}
+    body, partial = _doc_body(text, question)
+    if partial:
+        body = DOC_PARTIAL_NOTE + body
+    prompt = DOC_PROMPT.format(today=_de(today or dt.date.today()), head=_doc_head(d), body=body, question=question)
+    if lang == "en":
+        prompt = prompt.replace("- Antworte auf Deutsch, kurz und konkret, in einfacher Sprache, und sprich die Person mit „du“ an.",
+                                "- Antworte auf Englisch (die Frage ist englisch), kurz und konkret, in einfacher Sprache.", 1)
+    try:
+        answer = _chat(prompt, timeout=240, purpose="ask") or ""
+    except Exception as e:
+        log.warning("Antwort zum Dokument fehlgeschlagen: %s", type(e).__name__)
+        return {"answer": _t("unreachable", lang), "error": True, "lang": lang}
+    if not answer.strip():
+        return {"answer": _t("unreachable", lang), "error": True, "lang": lang}
+    return {"answer": answer.strip(), "lang": lang, "partial": partial}
