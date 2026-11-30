@@ -452,7 +452,7 @@ def test_connect_app_qr_in_settings(page, server):
 # ---------- „Los geht’s“ auf Heute (Funktion a) ----------
 def test_onboarding_card_on_today(page):
     """Neues Konto: „Los geht’s“ oben auf Heute mit Häkchen; offene Schritte führen zum Ziel (Personen in „Familie“,
-    App über TestFlight bzw. „App verbinden“); „Ausblenden“ meldet es dem Server und die Karte ist weg."""
+    App aus dem App Store, dann „App verbinden“); „Ausblenden“ meldet es dem Server und die Karte ist weg."""
     steps = [{"key": "first_document", "done": True}, {"key": "app", "done": False}, {"key": "invite", "done": False},
              {"key": "persons", "done": False}, {"key": "inbox", "done": False}]
     dismissed = []
@@ -465,7 +465,8 @@ def test_onboarding_card_on_today(page):
     expect(card).to_contain_text("Los geht’s")
     expect(card).to_contain_text("1 von 5 erledigt")
     expect(card.locator('[data-step="first_document"]')).to_have_class(re.compile("done"))
-    expect(card.locator('[data-step="app"] a', has_text="TestFlight")).to_have_attribute("href", "https://testflight.apple.com/join/p4FjYp3Z")
+    expect(card.locator('[data-step="app"]')).to_contain_text("App Store")   # nur der Hinweis, kein eigener Store-Knopf
+    expect(card.locator('[data-step="app"] a')).to_have_count(0)
     card.locator('[data-step="persons"] [data-act="ob-persons"]').click()
     shown(page, "#familyview")
     expect(page.locator("#s-persons-sect")).to_have_attribute("open", "")

@@ -1705,12 +1705,11 @@ function blickRow(i) {
 // „Los geht’s“ auf Heute (wie die App): erste Schritte mit Häkchen, offene mit Knopf; Ausblenden gilt fürs Konto
 const ONB_STEPS = {
   first_document: { title: "Erstes Dokument ablegen", sub: "PDF oder Foto hochladen – der Alligator sortiert es ein", act: "ob-upload", label: "Hochladen" },
-  app: { title: "App aufs iPhone", sub: "Papigator für iPhone und iPad über TestFlight – dann mit dem QR-Code verbinden", act: "ob-connect", label: "App verbinden" },
+  app: { title: "App aufs iPhone", sub: "Papigator für iPhone und iPad aus dem App Store – dann mit dem QR-Code verbinden", act: "ob-connect", label: "App verbinden" },
   invite: { title: "Familie einladen", sub: "Link oder QR-Code – ohne Passwort abzutippen", act: "ob-invite", label: "Einladen" },
   persons: { title: "Kinder als Personen anlegen", sub: "Ihre Dokumente landen dann von selbst in ihrem Ordner", act: "ob-persons", label: "Personen" },
   inbox: { title: "Scanner oder E-Mail-Eingang einrichten", sub: "Papier und Rechnungs-Mails kommen dann von selbst", act: "ob-inbox", label: "Einrichten" },
 };
-const TESTFLIGHT = "https://testflight.apple.com/join/p4FjYp3Z";
 function onboardingCard() {
   const o = today.onboarding;
   if (!o) return "";
@@ -1723,7 +1722,7 @@ function onboardingCard() {
       const st = ONB_STEPS[x.key];
       return `<div class="t-onb-row${x.done ? " done" : ""}" data-step="${x.key}"><span class="t-onb-box" aria-hidden="true">${x.done ? WN_SVG.check : ""}</span>
         <span class="t-txt"><span class="t-title">${esc(tr(st.title))}</span><span class="t-sub"><span class="t-note">${esc(tr(st.sub))}</span></span></span>
-        ${x.done ? `<span class="sr-only">${esc(tr("erledigt"))}</span>` : `<span class="t-onb-acts">${x.key === "app" ? `<a class="btn" href="${TESTFLIGHT}" target="_blank" rel="noopener">TestFlight</a>` : ""}<button class="btn" data-act="${st.act}">${esc(tr(st.label))}</button></span>`}</div>`;
+        ${x.done ? `<span class="sr-only">${esc(tr("erledigt"))}</span>` : `<span class="t-onb-acts"><button class="btn" data-act="${st.act}">${esc(tr(st.label))}</button></span>`}</div>`;
     }).join("")}
   </section>`;
 }

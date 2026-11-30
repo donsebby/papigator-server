@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.11.30.3
+
+- The iOS app is on the App Store now: the “Get started” card on Today says so instead of linking to TestFlight
+
 ## 2026.11.30.2
 
 - Web app: Settings mark themselves as fully loaded; a very quick change right after opening (e.g. the recognition

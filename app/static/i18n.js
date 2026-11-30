@@ -963,7 +963,7 @@ const EN = {
   "Papierkorb – wird nach {n} Tag automatisch geleert": "Trash – emptied automatically after {n} day",
   "Papierkorb – wird nach {n} Tagen automatisch geleert": "Trash – emptied automatically after {n} days",
   "Papigator fragen": "Ask Papigator",
-  "Papigator für iPhone und iPad über TestFlight – dann mit dem QR-Code verbinden": "Papigator for iPhone and iPad via TestFlight – then connect with the QR code",
+  "Papigator für iPhone und iPad aus dem App Store – dann mit dem QR-Code verbinden": "Papigator for iPhone and iPad from the App Store – then connect with the QR code",
   "Papigator {latest} ist da – hier läuft noch {current}.": "Papigator {latest} is out – this server is still on {current}.",
   "Papigator überweist nichts selbst – du prüfst und gibst in deiner Banking-App frei.": "Papigator never transfers anything itself – you check and approve in your banking app.",
   "Papigator – zur Startseite": "Papigator – go to start page",
