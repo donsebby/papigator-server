@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.11.30.2
+
+- Web app: Settings mark themselves as fully loaded; a very quick change right after opening (e.g. the recognition
+  language) could be overwritten by the values still loading
+
 ## 2026.11.30.1
 
 - New: ask about a single document – the sparkle button in a document lets the AI answer from that document only

@@ -162,6 +162,9 @@ def test_language_setting_switches_and_persists(page):
 
 def test_recognition_language_setting_is_saved(page):
     page.click("#settings-btn")
+    # erst wählen, wenn die Einstellungen fertig geladen sind – sonst setzt das Nachladen die Auswahl zurück
+    # (öffentliche CI, 30.11.2026)
+    page.wait_for_selector("#settings[data-loaded]", state="attached")
     page.locator("#settings summary", has_text="KI-Erkennung").first.click()
     expect(page.locator("#s-llm-lang")).to_have_value("de")
     page.select_option("#s-llm-lang", "en")

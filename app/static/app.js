@@ -3903,6 +3903,7 @@ $("#logout-btn").onclick = async () => {
 
 async function openSettings() {
   settingsGen++;
+  delete $("#settings").dataset.loaded;   // „fertig geladen“ erst am Ende (Tests warten darauf; sonst überschreibt das Nachladen Eingaben)
   show("#settings");
   openLayer("settings", leaveSettings);
   [state.me, state.users] = await Promise.all([api("/auth/me"), api("/users")]);
@@ -4025,6 +4026,7 @@ async function openSettings() {
       ul.appendChild(row);
     }
   }
+  $("#settings").dataset.loaded = "1";
 }
 $("#s-tag-new-btn").onclick = async () => {
   const name = $("#s-tag-new").value.trim(); if (!name) return;
