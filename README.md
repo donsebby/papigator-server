@@ -1,44 +1,122 @@
-# Papigator server
+<p align="center">
+  <img src="app/static/mascot.png" width="112" alt="">
+</p>
 
-A small, self-hosted document archive for a household. Drop a PDF in (or scan it with your phone or
-office scanner), and Papigator makes it searchable: OCR, thumbnails, full-text search and, if you want,
-titles, senders, dates, tags and due dates suggested by an AI model running on your own hardware.
+<h1 align="center">Papigator</h1>
 
-This repository contains the server (FastAPI, SQLite with FTS5, OCRmyPDF/Tesseract) and the web app it
-serves. Everything stays on your machine; nothing is sent anywhere unless you configure it.
+<p align="center">
+  <b>Your household's paperwork, finally sorted – on your own server.</b><br>
+  Scan a letter or drop in a PDF: Papigator reads it, names it, tags it and reminds you of what is due.<br>
+  No subscription, no cloud, and the AI runs on your own hardware.
+</p>
 
-> The web app speaks German and English: it follows your browser's language (anything starting with
-> `de` is German, everything else English) and can be switched under *Settings → Display → Language*.
-> The texts the AI writes (titles, summaries, new tags) and the weekly summary mail are German by default –
-> set `PAPIGATOR_LANGUAGE=en` or *Settings → AI recognition → Recognition language* for English. Some server
-> messages (errors) and the public share pages are still German only.
+<p align="center">
+  <a href="https://github.com/donsebby/papigator-server/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/donsebby/papigator-server?label=release&color=2f8a5a"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-2f8a5a"></a>
+  <a href="#quick-start-docker-compose"><img alt="Docker" src="https://img.shields.io/badge/Docker-ghcr.io-2f8a5a?logo=docker&logoColor=white"></a>
+  <a href="#home-assistant"><img alt="Home Assistant add-on" src="https://img.shields.io/badge/Home%20Assistant-add--on-2f8a5a?logo=homeassistant&logoColor=white"></a>
+  <a href="#unraid"><img alt="Unraid template" src="https://img.shields.io/badge/Unraid-template-2f8a5a?logo=unraid&logoColor=white"></a>
+  <a href="#debian-13-or-a-proxmox-ve-container-script"><img alt="Proxmox VE script" src="https://img.shields.io/badge/Proxmox%20VE-script-2f8a5a?logo=proxmox&logoColor=white"></a>
+</p>
 
-<!-- Screenshots: add images to docs/ and link them here, e.g. ![Overview](docs/overview.png) -->
+<p align="center">
+  <a href="https://papigator.app"><b>Website</b></a> ·
+  <a href="#quick-start-docker-compose"><b>Quick start</b></a> ·
+  <a href="#iphone-and-ipad-app"><b>iPhone &amp; iPad app</b></a> ·
+  <a href="#configuration"><b>Configuration</b></a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-today-dark.webp">
+  <img alt="Today: deadlines, documents to check, what is coming up and the tax year" src="docs/images/web-today-light.webp">
+</picture>
+
+## What it does
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-search-dark.webp">
+        <img alt="Search with highlighted hits" src="docs/images/web-search-light.webp">
+      </picture>
+      <b>Find anything in seconds.</b> Full-text search over every page, with highlighted hits and filters for
+      deadlines, warranties, tags, years and senders.
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-document-dark.webp">
+        <img alt="A document with its recognised fields" src="docs/images/web-document-light.webp">
+      </picture>
+      <b>Everything that matters, recognised.</b> Title, sender, date, amount, deadline, warranty and reference
+      numbers – left empty rather than made up.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-money-dark.webp">
+        <img alt="Money: spending by category and yearly costs" src="docs/images/web-money-light.webp">
+      </picture>
+      <b>See where your money goes.</b> Import bank statements as CSV: spending by category, yearly costs,
+      subscriptions and price increases – next to the invoices that belong to them.
+    </td>
+    <td width="50%">
+      <img alt="The iPhone app: just ask your document" src="docs/images/iphone-ask.webp" width="49%">
+      <img alt="The iPhone app: family" src="docs/images/iphone-family.webp" width="49%">
+      <b>On the go with the iPhone and iPad app.</b> Scan with on-device OCR, ask a document a question, keep an
+      eye on deadlines in a widget.
+    </td>
+  </tr>
+</table>
+
+> The demo data in these pictures is made up. The web app speaks German and English: it follows your browser's
+> language (anything starting with `de` is German, everything else English) and can be switched under
+> *Settings → Display → Language*. The texts the AI writes (titles, summaries, new tags) and the weekly summary mail
+> are German by default – set `PAPIGATOR_LANGUAGE=en` or *Settings → AI recognition → Recognition language* for
+> English. Some server messages (errors) and the public share pages are still German only.
 
 ## Features
 
-- **Import from anywhere**: drag and drop in the web app, the iPhone/iPad app (scans with on-device OCR),
-  a watched scanner inbox folder (FTP/SMB), or an IMAP mailbox (PDF and image attachments).
-- **OCR** with OCRmyPDF and Tesseract (German and English included), page rotation and deskewing;
-  a searchable text layer is written into the PDF.
-- **Search**: SQLite FTS5 full-text search with highlighted snippets, plus whole-sentence queries like
-  "insurance from Sam" or "what is due soon?" that are split into filters (period, person, open
-  deadlines, keywords) without any AI.
-- **Organise**: tags and folders, keyword rules, saved views, senders, merging documents, a review queue,
-  a duplicate finder, trash with automatic cleanup.
-- **Deadlines**: payment due dates, notice periods, warranty ends – with an overview of what is overdue
-  or due soon.
-- **Optional AI** (any OpenAI-compatible API, e.g. Ollama): suggests title, sender, date, tags, summary
-  and deadlines, recognises the document type (invoice, certificate, notice, medical report …), the
-  recipient and reference numbers (contract, customer, case), and answers questions about your documents
-  ("Ask Papigator"). Works without it.
-- **Several users**: everyone has their own documents; share your whole collection with a partner,
-  read-only or editable.
-- **Share links** for people outside your network – a document, a selection, a folder or a saved search,
-  optional password and expiry – and **upload boxes** where others can drop files for you. Served by a separate process on its
-  own port, so the actual app never needs to face the internet.
+**Getting documents in**
+- Drag and drop in the web app, photos (JPEG/PNG/TIFF become PDFs), the iPhone/iPad app, a watched scanner inbox
+  folder (FTP/SMB) or an IMAP mailbox (PDF and image attachments).
+- **OCR** with OCRmyPDF and Tesseract (German and English included), page rotation and deskewing; a searchable text
+  layer is written into the PDF.
+- **Import from Paperless-ngx** – files, titles, correspondents, tags and OCR text.
+
+**Finding and organising**
+- **Search** with SQLite FTS5 and highlighted snippets, plus whole-sentence queries like "insurance from Sam" or
+  "what is due soon?" that are split into filters (period, person, open deadlines, keywords) without any AI.
+- Tags and folders, keyword rules, saved searches, senders, merging documents, a review queue, a duplicate finder,
+  notes and a history per document, trash with automatic cleanup.
+
+**Staying on top of things**
+- **Today**: open deadlines, documents to check, warranties and IDs that run out, services that are due, refunds
+  still open, price increases, contracts you can cancel soon – each section can be hidden.
+- **Deadlines**: payment due dates, notice periods, warranty ends; assign them to someone, subscribe to them as a
+  calendar or show them in Home Assistant.
+- **Weekly summary mail**, a tax-year overview (tradesman costs, donations) and an **emergency folder** checklist
+  you can share with the people you trust.
+
+**Optional AI on your own hardware**
+- Any OpenAI-compatible API, e.g. Ollama. Suggests title, sender, date, tags, summary and deadlines, recognises the
+  document type (invoice, certificate, notice, medical report …), the recipient and reference numbers.
+- **Ask Papigator** about all your documents, or **ask a single document** – the answer comes from that document only.
+- Fields you changed by hand are never overwritten. Works without AI, too.
+
+**Family and sharing**
+- Everyone has their own documents; share your whole collection with a partner, read-only or editable. Children and
+  other people without an account get their own tag, filled by their first name.
+- Sign in with a password or your **identity provider** (OIDC, e.g. Pocket ID, Authentik, Keycloak).
+- **Share links** for people outside your network – a document, a selection, a folder or a saved search, optional
+  password and expiry – and **upload boxes** where others can drop files for you. Served by a separate process on
+  its own port, so the actual app never needs to face the internet.
+
+**Your data stays yours**
 - **Built-in backups**: nightly snapshots with hardlinks, retention, restore from the web app or CLI.
 - **Export** everything (or a selection) as ZIP with a `metadata.json`.
+- Nothing leaves your machine unless you configure it – cloud AI providers need an admin's explicit approval.
 
 ## Quick start (Docker Compose)
 
@@ -390,9 +468,16 @@ Tests: `pip install -r requirements-dev.txt && python -m pytest` (browser tests:
 
 ## iPhone and iPad app
 
-There is a companion app for iPhone and iPad (scanning with on-device OCR, search, deadlines widget,
-Siri), available on the App Store (see [papigator.app](https://papigator.app)). It is a separate,
-closed-source program that talks to this server over its HTTP API; the server is fully usable without it through the web app.
+<p align="center">
+  <img alt="Today on the iPhone" src="docs/images/iphone-today.webp" width="30%">
+  <img alt="Ask a document on the iPhone" src="docs/images/iphone-ask.webp" width="30%">
+  <img alt="Family on the iPhone" src="docs/images/iphone-family.webp" width="30%">
+</p>
+
+There is a companion app for iPhone and iPad (scanning with on-device OCR, search, asking questions, deadlines
+widget, Siri), available on the App Store – see [papigator.app](https://papigator.app). It finds the server in your
+network by itself or connects with a QR code from the web app. It is a separate, closed-source program that talks to
+this server over its HTTP API; the server is fully usable without it through the web app.
 
 ## License
 

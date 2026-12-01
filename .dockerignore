@@ -20,3 +20,4 @@ backups
 .DS_Store
 docker-compose*.yml
 ci
+docs
