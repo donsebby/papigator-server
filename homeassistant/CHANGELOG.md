@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.04.1
+
+- Tax package: new option “tax-relevant only” – tradesman services with a § 35a share, donation receipts and
+  documents with “Steuer” in a tag name
+- The “Tax year” card on Today downloads exactly that package for its year in one click (web; iOS app 1.0.2)
+- The tax package form preselects the tax year (January to July the previous year, after that the current one)
+
 ## 2026.11.30.3
 
 - The iOS app is on the App Store now: the “Get started” card on Today says so instead of linking to TestFlight

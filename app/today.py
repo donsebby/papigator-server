@@ -59,7 +59,9 @@ def build(con, user: User, today: dt.date | None = None) -> dict:
                       f"FROM documents WHERE {base} AND doc_kind='spende' AND substr(document_date, 1, 4) = ?",
                       (*owners, str(y))).fetchone()
     out["tax"] = {"year": y, "craft_count": r["n"], "craft_labor": round(r["s"], 2),
-                  "donation_count": don["n"], "donations": round(don["s"], 2)} if r["n"] or don["n"] else None
+                  "donation_count": don["n"], "donations": round(don["s"], 2),
+                  # Server kann „nur Steuerrelevantes“ (02.12.2026) – erst dann zeigt die App den Paket-Knopf auf der Karte
+                  "package": True} if r["n"] or don["n"] else None
 
     own = [user.id] if user.id else []
     rows = con.execute(f"SELECT d.id, d.title, d.ext_from FROM documents d WHERE d.deleted_at IS NULL AND d.ext_pending=1 "

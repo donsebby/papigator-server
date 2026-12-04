@@ -39,6 +39,13 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    {"id": "2026-12-04", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        {"anim": "money", "only": "web", "de": ("Steuer-Paket mit einem Klick", "Auf der Karte „Steuerjahr“ unter „Heute“ lädt "
+                                                "„Steuer-Paket“ alle steuerrelevanten Belege des Jahres: Handwerker, Spenden und "
+                                                "alles mit „Steuer“ im Tag."),
+         "en": ("Tax package in one click", "On the “Tax year” card under “Today”, “Tax package” downloads every "
+                "tax-relevant receipt of the year: tradesmen, donations and anything with “Steuer” in a tag.")},
+    ]},
     {"id": "2026-11-30", "label": {"de": "November 2026", "en": "November 2026"}, "cards": [
         {"anim": "search", "de": ("Frag dieses Dokument", "Der Funkel-Knopf im Dokument fragt die KI – sie antwortet nur "
                                   "aus diesem einen Dokument."),

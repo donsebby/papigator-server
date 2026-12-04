@@ -856,6 +856,33 @@ def test_tax_package_download(page, tmp_path):
     assert sums["spent"] >= 240 and any("Malerbetrieb Handwerkerrechnung" in n for n in z.namelist())
 
 
+
+def test_tax_card_downloads_tax_package_in_one_click(page, tmp_path):
+    """Heute-Karte „Steuerjahr“ (02.12.2026): „Steuer-Paket“ lädt direkt das Paket des Steuerjahrs – nur Steuerrelevantes."""
+    import zipfile
+    from datetime import date
+    t = date.today()
+    year = t.year - 1 if t.month <= 7 else t.year
+    gift = _upload(page, "Spende Tierheim", f"{year}-03-01")
+    _patch(page, gift, {"amount": 30, "currency": "EUR", "doc_kind": "spende", "sender": "Tierheim"})
+    other = _upload(page, "Pizza Lieferung", f"{year}-03-02")
+    _patch(page, other, {"amount": 25, "currency": "EUR", "direction": "out", "sender": "Pizzeria"})
+    try:
+        _today(page)
+        button = page.locator(".t-tax [data-act=tax]")
+        shown(page, ".t-tax")
+        with page.expect_download() as dl:
+            button.click()
+        assert dl.value.suggested_filename == f"Steuer {year}.zip"
+        path = tmp_path / "steuer.zip"
+        dl.value.save_as(path)
+        names = " ".join(zipfile.ZipFile(path).namelist())
+        assert "Spende Tierheim" in names and "Pizza Lieferung" not in names
+    finally:
+        for d in (gift, other):
+            page.evaluate(f"fetch('/documents/{d}?permanent=true', {{ method: 'DELETE' }})")
+        page.evaluate("localStorage.setItem('bl.mode', 'tiles')")
+
 def test_contracts_section_renders(page):
     from datetime import date
     today = date.today()

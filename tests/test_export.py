@@ -124,3 +124,29 @@ def test_partner_moves_only_to_self(admin, sam, make_user):
     assert sam.post("/documents/owner", json={"document_ids": [d], "owner_id": carl.id}).status_code == 403
     assert admin.get(f"/documents/{d}").status_code == 200
     assert sam.post("/documents/owner", json={"document_ids": [d], "owner_id": sam.id}).status_code == 200
+
+
+def test_tax_package_only_tax_relevant(admin):
+    """„Nur Steuerrelevantes“ (02.12.2026): § 35a, Spendenquittungen, Tag mit „Steuer“ – sonst nichts aus dem Jahr."""
+    from app.db import connect
+
+    def doc(title, tags="", **f):
+        i = admin.upload(f"{title} Text", title, tags=tags).json()["id"]
+        with connect() as con:
+            con.execute(f"UPDATE documents SET {', '.join(f'{k}=?' for k in f)} WHERE id=?", (*f.values(), i))
+        return i
+
+    doc("Schornsteinfeger", document_date="2025-05-01", amount=120.0, tax_35a=80.0)
+    doc("Spende Tierheim", document_date="2025-06-01", amount=30.0, doc_kind="spende")
+    doc("Riester Bescheinigung", tags="Steuererklärung 2025", document_date="2025-02-01")
+    doc("Pizza", document_date="2025-03-01", amount=25.0, doc_kind="rechnung")
+    doc("Spende Vorjahr", document_date="2024-06-01", amount=10.0, doc_kind="spende")
+    r = admin.get("/export/package.zip", params={"year": 2025, "tax": "true"})
+    assert "Steuer%202025.zip" in r.headers["content-disposition"]
+    names = " ".join(_zip(r).namelist())
+    for t in ("Schornsteinfeger", "Spende Tierheim", "Riester Bescheinigung"):
+        assert t in names
+    assert "Pizza" not in names and "Spende Vorjahr" not in names
+    # ohne den Schalter bleibt alles beim Alten
+    assert "Pizza" in " ".join(_zip(admin.get("/export/package.zip", params={"year": 2025})).namelist())
+    assert admin.get("/export/package.zip", params={"year": 2023, "tax": "true"}).status_code == 404

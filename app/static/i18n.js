@@ -1092,6 +1092,7 @@ const EN = {
   "Steuer, Spende": "Tax, Donation",
   "Steuer-Paket": "Tax package",
   "Steuer-Paket herunterladen": "Download tax package",
+  "Nur Steuerrelevantes: Handwerkerleistungen (§ 35a), Spendenquittungen und Dokumente mit „Steuer“ im Tag": "Tax-relevant only: tradesman services (§ 35a), donation receipts and documents with “Steuer” (tax) in a tag",
   "Straße Nr. PLZ Ort": "Street and number\nPostcode and town",
   "Straße oder Postfach PLZ Ort – steht meist oben im letzten Schreiben": "Street or PO box\nPostcode and town – usually at the top of their last letter",
   "Suche": "Search",

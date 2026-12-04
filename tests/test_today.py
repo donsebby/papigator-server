@@ -39,7 +39,8 @@ def test_extras_cards(admin, sam):
     x = _build(admin, True)
     c = x["cancel"][0]
     assert (c["sender"], c["date"], c["per_year"], c["in_days"]) == ("Lindwurm", "2026-11-30", 650.0, 20)
-    assert x["tax"] == {"year": 2026, "craft_count": 1, "craft_labor": 80.0, "donation_count": 1, "donations": 50.0}
+    assert x["tax"] == {"year": 2026, "craft_count": 1, "craft_labor": 80.0, "donation_count": 1, "donations": 50.0,
+                        "package": True}
     assert x["inbox"]["count"] == 1 and x["inbox"]["from"] == ["Oma"]
     assert [d["title"] for d in x["year_ago"]] == ["Brief vom Vorjahr", "Beitrag 2026"]   # 15.11. und 18.11.2025
     assert x["week"]["new"] >= 7

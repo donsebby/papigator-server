@@ -1765,7 +1765,7 @@ function todayExtraCards(x) {
       if (t.craft_count) lines.push(`<p class="t-mline">${esc(trn(t.craft_count, "1 Handwerkerrechnung", "{n} Handwerkerrechnungen"))} · ${esc(tr("{amount} Arbeitskosten (§ 35a)", { amount: eur(t.craft_labor) }))}</p>`);
       if (t.donation_count) lines.push(`<p class="t-mline">${esc(trn(t.donation_count, "1 Spendenquittung", "{n} Spendenquittungen"))} · ${esc(eur(t.donations))}</p>`);
       out.mid += tCard("t-tax", T_COIN, tr("Steuerjahr {year}", { year: t.year }), lines.join(""),
-        `<button class="t-link" data-act="tax">${esc(tr("Steuer-Paket"))}</button>`);
+        `<button class="t-link" data-act="tax" data-year="${t.year}">${esc(tr("Steuer-Paket"))}</button>`);
     }
     if (x.year_ago?.length && !todayOff("yearago")) {
       out.end += tCard("t-yearago", T_REPEAT_BIG, tr("Vor einem Jahr"), x.year_ago.map((d) => tLine(d.id, d.title, d.sender || "", fmtDate(d.date))).join(""));
@@ -1886,7 +1886,8 @@ async function dueViewClick(e) {
       break;
     case "money": setMode("money"); break;
     case "customize": openSettingsSection("s-today-sect"); break;
-    case "tax": openSettingsSection("s-export-sect"); break;
+    // Ein Klick (02.12.2026): das Steuerjahr der Karte, nur Steuerrelevantes, alles Sichtbare – wie die Karte zählt
+    case "tax": window.location.href = packageUrl({ scope: "all", year: el.dataset.year || taxYear(), tax: "true" }); break;
     case "system": openSettingsSection(today.data?.extra?.system?.some((p) => p.kind === "backup") ? "s-storage" : "s-ai"); break;
   }
 }
@@ -4410,14 +4411,23 @@ function renderPackageForm() {
   const now = new Date().getFullYear();
   const all = [...new Set([now, now - 1, ...years])].sort((a, b) => b - a);
   $("#s-pkg-year").innerHTML = all.map((y) => `<option value="${y}">${y}</option>`).join("") + `<option value="">${esc(tr("alle Jahre"))}</option>`;
-  $("#s-pkg-year").value = String(now - 1);
+  $("#s-pkg-year").value = String(taxYear());
+}
+// Steuerjahr wie auf dem Server (today.tax_year): Januar bis Juli das Vorjahr, danach das laufende
+function taxYear() {
+  const d = new Date();
+  return d.getMonth() < 7 ? d.getFullYear() - 1 : d.getFullYear();
+}
+function packageUrl(params) {
+  return "/export/package.zip?" + new URLSearchParams(params);
 }
 $("#s-pkg-btn").onclick = () => {
   const p = new URLSearchParams({ scope: state.scope });
   if ($("#s-pkg-year").value) p.set("year", $("#s-pkg-year").value);
   if ($("#s-pkg-tags").value.trim()) p.set("tags", $("#s-pkg-tags").value.trim());
   if ($("#s-pkg-sender").value.trim()) p.set("sender", $("#s-pkg-sender").value.trim());
-  window.location.href = "/export/package.zip?" + p;
+  if ($("#s-pkg-tax").checked) p.set("tax", "true");
+  window.location.href = packageUrl(p);
 };
 
 // ---------- E-Mail-Eingang ----------

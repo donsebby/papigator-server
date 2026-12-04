@@ -137,7 +137,16 @@ def _safe(s: str, n: int = 70) -> str:
     return "".join(c if c.isalnum() or c in " -_.,()" else "_" for c in (s or "")).strip()[:n] or "Dokument"
 
 
-def build_package(con, owners: list[int], year: int | None, tags: list[str], sender: str | None, title: str) -> Path:
+# Steuerrelevant (02.12.2026, „Steuer-Paket mit einem Klick“): dasselbe, was die Heute-Karte „Steuerjahr“ zählt –
+# Handwerkerleistungen mit § 35a-Anteil und Spendenquittungen – plus alles mit „Steuer“ im Tag-Namen („Steuer“,
+# „Steuererklärung 2025“, „Lohnsteuer“). Mehr wird nicht geraten: Lohnabrechnungen, Versicherungen o. Ä. kommen über einen
+# Steuer-Tag dazu.
+TAX_SQL = ("(COALESCE(d.tax_35a, 0) > 0 OR d.doc_kind = 'spende' OR EXISTS (SELECT 1 FROM document_tags dt "
+           "JOIN tags tg ON tg.id=dt.tag_id WHERE dt.document_id=d.id AND lower(tg.name) LIKE '%steuer%'))")
+
+
+def build_package(con, owners: list[int], year: int | None, tags: list[str], sender: str | None, title: str,
+                  tax_only: bool = False) -> Path:
     """ZIP mit umbenannten PDFs, einem Gesamt-PDF mit Inhaltsverzeichnis und Lesezeichen, CSV-Übersicht und Summen."""
     from pypdf import PdfReader, PdfWriter
     from .mail import text_to_pdf
@@ -151,6 +160,8 @@ def build_package(con, owners: list[int], year: int | None, tags: list[str], sen
     if sender:
         where.append("lower(trim(d.sender)) = lower(trim(?))")
         params.append(sender)
+    if tax_only:
+        where.append(TAX_SQL)
     for t in tags:
         where.append("EXISTS (SELECT 1 FROM document_tags dt JOIN tags tg ON tg.id=dt.tag_id WHERE dt.document_id=d.id AND tg.name=? COLLATE NOCASE)")
         params.append(t)

@@ -1582,16 +1582,18 @@ def suggest_sender_merges(scope: Optional[str] = None, user: User = Depends(requ
 
 @app.get("/export/package.zip")
 def export_package(year: Optional[int] = None, tags: str = Query("", description="kommagetrennt"), sender: Optional[str] = None,
-                   scope: Optional[str] = None, title: Optional[str] = None, user: User = Depends(current_user)):
+                   scope: Optional[str] = None, title: Optional[str] = None,
+                   tax: bool = Query(False, description="Nur Steuerrelevantes (§ 35a, Spenden, Tag mit „Steuer“)"),
+                   user: User = Depends(current_user)):
     """Steuer-Paket: PDFs umbenannt, Gesamt-PDF mit Inhaltsverzeichnis, CSV-Übersicht, Summen."""
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    name = title or ("Unterlagen " + " ".join(filter(None, [str(year) if year else "", ", ".join(tag_list), sender or ""])).strip() or "Papigator-Paket")
+    name = title or ("Steuer " + str(year) if tax and year else None) or ("Unterlagen " + " ".join(filter(None, [str(year) if year else "", ", ".join(tag_list), sender or ""])).strip() or "Papigator-Paket")
     with connect() as con:
         owners = _visible_owners(con, user, scope)
         if not owners:
             raise HTTPException(404, "Keine Dokumente")
         try:
-            path = extras.build_package(con, owners, year, tag_list, sender, name)
+            path = extras.build_package(con, owners, year, tag_list, sender, name, tax_only=tax)
         except ValueError as e:
             raise HTTPException(404, str(e))
     return FileResponse(str(path), media_type="application/zip", filename=f"{extras._safe(name)}.zip",
