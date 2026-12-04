@@ -9,3 +9,6 @@ bcrypt>=4.0
 pillow>=11
 cryptography>=42
 zeroconf>=0.132
+# opentelemetry-api 1.46.0 (04.12.2026) änderte get_logger() – FastAPIs eingebaute Telemetrie wirft dann bei JEDER
+# Anfrage einen TypeError (500). Grenze erst lösen, wenn FastAPI und OpenTelemetry wieder zusammenpassen.
+opentelemetry-api<1.46

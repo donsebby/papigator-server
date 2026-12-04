@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.04.2
+
+- Fix: every request failed with error 500 in fresh installs and images built on 4 December 2026 – a new
+  `opentelemetry-api` (1.46.0) no longer fits FastAPI's built-in telemetry. It is now kept below 1.46
+
 ## 2026.12.04.1
 
 - Tax package: new option “tax-relevant only” – tradesman services with a § 35a share, donation receipts and
