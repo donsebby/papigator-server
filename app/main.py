@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 import threading
 
 from . import tagstore, logredact  # noqa: F401  – Tokens und Suchanfragen nicht ins Zugriffs-Log
-from . import ask as askmod, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, worker
+from . import ask as askmod, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, tessdata, worker
 from .auth import User, current_user, require_admin
 from .db import connect, refresh_parent_tags, get_setting, init_db, search_where, set_setting
 
@@ -102,6 +102,7 @@ def startup() -> None:
     with connect() as con:
         security.migrate(con)
     security.harden_files()
+    tessdata.assemble()   # nachgeladene OCR-Sprachen neu verknüpfen (Systemordner kann sich mit dem Image ändern)
     worker.start()
     inbox.start()
     digest.start()
@@ -443,8 +444,7 @@ def _remove_user(con, user_id: int) -> list[int]:
 
 def _remove_files(doc_ids: list[int], username: Optional[str]) -> None:
     for i in doc_ids:
-        processing.doc_path(i).unlink(missing_ok=True)
-        processing.thumb_path(i).unlink(missing_ok=True)
+        processing.remove_files(i)
     # Scanner-Eingang des Kontos (inbox/<Benutzername>/) – nur ein direkter Unterordner, nie mehr
     if username:
         box = (config.INBOX_DIR / username).resolve()
@@ -1041,6 +1041,8 @@ def get_document(doc_id: int, include_text: bool = False, user: User = Depends(c
         row = get_doc(con, doc_id, user)
         d = serialize(con, row, user)
         d["person_hints"] = family.person_hints(con, user, row)   # Empfänger passt zu einer Person ohne deren Tag
+        # Seiten entfernt (von Hand oder leere Seiten): die Fassung davor lässt sich zurückholen (08.12.2026)
+        d["pages_restorable"] = processing.original_path(doc_id).exists()
         if include_text:
             d["text"] = row["text"]
         return d
@@ -1224,8 +1226,7 @@ def delete_document(doc_id: int, permanent: bool = False, user: User = Depends(c
             con.execute("UPDATE documents SET deleted_at=datetime('now') WHERE id=?", (doc_id,))
             history.add(con, doc_id, user.id, "trash")
     if permanent:
-        processing.doc_path(doc_id).unlink(missing_ok=True)
-        processing.thumb_path(doc_id).unlink(missing_ok=True)
+        processing.remove_files(doc_id)
 
 
 @app.post("/documents/{doc_id}/accept")
@@ -1256,8 +1257,7 @@ def empty_trash(user: User = Depends(current_user)):
         for r in rows:
             con.execute("DELETE FROM documents WHERE id=?", (r["id"],))
     for r in rows:
-        processing.doc_path(r["id"]).unlink(missing_ok=True)
-        processing.thumb_path(r["id"]).unlink(missing_ok=True)
+        processing.remove_files(r["id"])
 
 
 @app.get("/trash/count")
@@ -1377,6 +1377,152 @@ def reprocess(doc_id: int, rerun_ocr: bool = False, user: User = Depends(current
         con.execute("UPDATE documents SET status='pending', llm_status=NULL, hand_fields=NULL WHERE id=?", (doc_id,))
     worker.wake()
     return {"ok": True}
+
+
+# ---------- Seiten bearbeiten: drehen, löschen, umsortieren, teilen (08.12.2026) ----------
+
+@app.get("/documents/{doc_id}/pages/{page}")
+def get_page_image(doc_id: int, page: int, user: User = Depends(current_user)):
+    """Vorschau einer Seite (ab 1) für die Seitenansicht. Versioniert über ?v=updated_at wie das Vorschaubild."""
+    with connect() as con:
+        row = get_doc(con, doc_id, user)
+    p = processing.doc_path(doc_id)
+    if not p.exists() or page < 1 or page > (row["page_count"] or processing.page_count(p)):
+        raise HTTPException(404, "Seite nicht gefunden")
+    return Response(processing.render_page(p, page), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
+
+
+class PageOp(BaseModel):
+    page: int                      # Seite im jetzigen Dokument, ab 1
+    rotate: int = 0                # zusätzlich im Uhrzeigersinn: 0, 90, 180, 270
+    split: bool = False            # hier beginnt ein neues Dokument
+
+
+class PagesIn(BaseModel):
+    pages: list[PageOp]            # Reihenfolge = neue Reihenfolge; fehlende Seiten werden gelöscht
+
+
+def _reread_llm(row) -> str:
+    """Nur den Text neu lesen: fertig Erkanntes bekommt keine neue KI-Runde ('keep'); wartet die KI noch, bleibt sie dran."""
+    return "keep" if row["status"] == "done" else (row["llm_status"] or "pending")
+
+
+@app.post("/documents/{doc_id}/pages")
+def edit_pages(doc_id: int, body: PagesIn, user: User = Depends(current_user)):
+    """Ein Dokument mit Teilen bleibt dasselbe (Felder, Tags, Fristen, Freigaben bleiben). Mit `split` entstehen neue
+    Dokumente, die frisch erkannt werden; das alte wandert in den Papierkorb (wie beim Zusammenführen)."""
+    reread = False
+    with connect() as con:
+        row = get_doc(con, doc_id, user, edit=True)
+        if row["deleted_at"]:
+            raise HTTPException(400, "Dokumente im Papierkorb lassen sich nicht bearbeiten")
+        if row["status"] in ("pending", "processing"):
+            raise HTTPException(409, "Das Dokument wird gerade verarbeitet – bitte gleich noch einmal")
+        src = processing.doc_path(doc_id)
+        if not src.exists():
+            raise HTTPException(404, "PDF fehlt")
+        total = processing.page_count(src)
+        seen = [op.page for op in body.pages]
+        if not body.pages:
+            raise HTTPException(400, "Mindestens eine Seite muss bleiben")
+        if any(p < 1 or p > total for p in seen) or len(set(seen)) != len(seen):
+            raise HTTPException(400, "Ungültige Seitenangabe")
+        if any(op.rotate % 360 not in processing.ROTATIONS for op in body.pages):
+            raise HTTPException(400, "Drehen nur um 90, 180 oder 270 Grad")
+        parts: list[list[tuple[int, int]]] = []
+        for i, op in enumerate(body.pages):
+            if i == 0 or op.split:
+                parts.append([])
+            parts[-1].append((op.page - 1, op.rotate % 360))
+        if len(parts) == 1:
+            pages = parts[0]
+            if pages == [(i, 0) for i in range(total)]:
+                return serialize(con, row, user)          # nichts geändert
+            removed = len(pages) < total
+            if removed:
+                processing.keep_original(doc_id)           # Löschen lässt sich zurückholen (so lange wie der Papierkorb)
+            processing.write_pages(src, pages, src)
+            text = processing.extract_text(src)
+            if processing.has_enough_text(text, len(pages)):
+                con.execute("UPDATE documents SET page_count=?, text=?, updated_at=datetime('now') WHERE id=?",
+                            (len(pages), text, doc_id))
+            elif removed:
+                # Text kam vom Gerät (keine Textebene in der PDF): gelöschte Seiten stünden sonst weiter in Suche und
+                # „Frag Papigator“ – Text neu lesen lassen, ohne neue KI-Runde (llm_status 'keep', siehe worker.ocr_one)
+                con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=NULL, status='pending', "
+                            "llm_status=?, updated_at=datetime('now') WHERE id=?", (len(pages), _reread_llm(row), doc_id))
+                reread = True
+            else:
+                con.execute("UPDATE documents SET page_count=?, updated_at=datetime('now') WHERE id=?",
+                            (len(pages), doc_id))
+            if len(pages) != total:
+                history.add(con, doc_id, user.id, "pages", total, len(pages))
+            kept = [i for i, _ in pages]
+            if any(r for _, r in pages) or kept != sorted(kept):
+                history.add(con, doc_id, user.id, "pages_edited")
+            try:
+                processing.make_thumbnail(src, processing.thumb_path(doc_id))
+            except Exception:
+                log.exception("Dokument %s: Vorschaubild nach dem Bearbeiten fehlgeschlagen", doc_id)
+            if reread:
+                worker.wake()
+            return serialize(con, get_doc(con, doc_id, user), user)
+        new_ids = []
+        for n, pages in enumerate(parts, 1):
+            # Von außen Eingeworfenes bleibt gesperrt, bis jemand übernimmt – auch in den Teilen (keine Freigabe davor)
+            cur = con.execute(
+                "INSERT INTO documents(owner_id, title, original_name, ext_link_id, ext_from, ext_pending) "
+                "VALUES (?,?,?,?,?,?)",
+                (row["owner_id"], f"{row['title']} ({n}/{len(parts)})", row["original_name"],
+                 row["ext_link_id"], row["ext_from"], row["ext_pending"]))
+            new_id = cur.lastrowid
+            processing.write_pages(src, pages, processing.doc_path(new_id))
+            history.add(con, new_id, user.id, "split_from", None, row["title"])
+            new_ids.append(new_id)
+        history.add(con, doc_id, user.id, "split", None, len(parts))
+        con.execute("UPDATE documents SET deleted_at=datetime('now') WHERE id=?", (doc_id,))
+        history.add(con, doc_id, user.id, "trash")
+        result = {"documents": [serialize(con, get_doc(con, i, user), user) for i in new_ids]}
+    worker.wake()
+    return result
+
+
+@app.post("/documents/{doc_id}/pages/restore")
+def restore_pages(doc_id: int, user: User = Depends(current_user)):
+    """Die Fassung vor dem ersten Entfernen von Seiten zurückholen (von Hand oder „leere Seiten“). Felder, Tags und
+    Fristen bleiben; Text wird neu gelesen, ohne neue KI-Runde."""
+    with connect() as con:
+        row = get_doc(con, doc_id, user, edit=True)
+        if row["deleted_at"]:
+            raise HTTPException(400, "Dokumente im Papierkorb lassen sich nicht bearbeiten")
+        if row["status"] in ("pending", "processing"):
+            raise HTTPException(409, "Das Dokument wird gerade verarbeitet – bitte gleich noch einmal")
+        orig = processing.original_path(doc_id)
+        if not orig.exists():
+            raise HTTPException(404, "Die ursprünglichen Seiten sind nicht mehr da")
+        before = row["page_count"]
+        src = processing.doc_path(doc_id)
+        tmp = src.with_name(src.name + ".tmp")
+        shutil.copy2(orig, tmp)
+        tmp.replace(src)
+        orig.unlink(missing_ok=True)
+        pages = processing.page_count(src)
+        text = processing.extract_text(src)
+        if processing.has_enough_text(text, pages):
+            con.execute("UPDATE documents SET page_count=?, text=?, updated_at=datetime('now') WHERE id=?",
+                        (pages, text, doc_id))
+        else:
+            con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=NULL, status='pending', "
+                        "llm_status=?, updated_at=datetime('now') WHERE id=?", (pages, _reread_llm(row), doc_id))
+        history.add(con, doc_id, user.id, "pages_restored", before, pages)
+        try:
+            processing.make_thumbnail(src, processing.thumb_path(doc_id))
+        except Exception:
+            log.exception("Dokument %s: Vorschaubild nach dem Wiederherstellen fehlgeschlagen", doc_id)
+        d = serialize(con, get_doc(con, doc_id, user), user)
+    worker.wake()
+    return d
 
 
 class MergeRequest(BaseModel):
@@ -1842,6 +1988,7 @@ class SettingsIn2(BaseModel):
     backup_keep_weeks: Optional[int] = None
     public_url: Optional[str] = None       # Adresse für Freigabe-Links, z. B. https://papigator.example.de
     return_window: Optional[bool] = None   # Online-Käufe: Rücksendefrist (14 Tage) als Frist eintragen
+    blank_pages: Optional[bool] = None     # leere Seiten (Duplex-Rückseiten) beim Eingang entfernen
     update_check: Optional[bool] = None     # nach neuen Papigator-Versionen suchen (GitHub-Release)
     llm_language: Optional[str] = None     # Sprache der KI-Texte (Titel, Zusammenfassung, neue Tags) und der Wochenübersicht: de | en
 
@@ -1854,12 +2001,64 @@ def get_settings(user: User = Depends(require_admin)):
             "llm_model": cfg["model"], "llm_url2": cfg["url2"], "llm_model2": cfg["model2"],
             "llm_ask_model": cfg["ask_model"], "llm_ask_model2": cfg["ask_model2"],
             **llm.status(),
-            "ocr_langs": cfg["ocr_langs"], "trash_days": cfg["trash_days"],
+            "ocr_langs": cfg["ocr_langs"], "ocr_installed": processing.installed_ocr_langs(),
+            "trash_days": cfg["trash_days"],
             "duplicate_mode": cfg["duplicate_mode"], "thumb_width": cfg["thumb_width"],
             **{f"backup_{k}": v for k, v in backupmod.settings().items() if k in ("dir", "hour", "keep_days", "keep_weeks")},
             "public_url": _public_url(), "llm_paused_until": worker.paused_until(),
             "return_window": _setting_on("return_window"), "update_check": _update_check(),
+            "blank_pages": _setting_on("blank_pages"),
             "llm_language": cfg["language"]}
+
+
+def _ocr_lang_state() -> dict:
+    have = processing.installed_ocr_langs()
+    own = set(tessdata.downloaded())
+    return {"languages": [{"code": c, "size": size, "installed": c in have, "removable": c in own}
+                          for c, (size, _) in tessdata.CATALOG.items()],
+            "ocr_langs": config.llm_config()["ocr_langs"], "ocr_installed": have,
+            "can_download": tessdata.managed() and bool(have), "source": tessdata.SOURCE_NAME}
+
+
+@app.get("/settings/ocr-languages")
+def ocr_languages(admin: User = Depends(require_admin)):
+    """Alle Tesseract-Sprachen, die sich nachladen lassen, und welche schon da sind (08.12.2026)."""
+    return _ocr_lang_state()
+
+
+@app.post("/settings/ocr-languages/{code}")
+def add_ocr_language(code: str, admin: User = Depends(require_admin)):
+    """Sprache nachladen (falls nötig) und gleich für die Erkennung einschalten. Lädt nur auf Klick – einzige
+    Verbindung: die feste tessdata_fast-Adresse auf GitHub, geprüft per Prüfsumme."""
+    if code not in tessdata.CATALOG:
+        raise HTTPException(404, "Unbekannte OCR-Sprache")
+    if code not in processing.installed_ocr_langs():
+        try:
+            tessdata.install(code)
+        except tessdata.Unavailable as e:
+            raise HTTPException(503, str(e))
+        processing.forget_ocr_langs()
+        if code not in processing.installed_ocr_langs():
+            raise HTTPException(503, "Die Sprache ist geladen, Tesseract findet sie aber nicht.")
+    with connect() as con:
+        wanted = processing.split_ocr_langs(config.llm_config()["ocr_langs"])
+        if code not in wanted:
+            set_setting(con, "ocr_langs", "+".join(wanted + [code]))
+    return _ocr_lang_state()
+
+
+@app.delete("/settings/ocr-languages/{code}")
+def remove_ocr_language(code: str, admin: User = Depends(require_admin)):
+    """Nachgeladene Sprache löschen und aus der Erkennung nehmen; eingebaute bleiben."""
+    if code not in tessdata.CATALOG:
+        raise HTTPException(404, "Unbekannte OCR-Sprache")
+    if not tessdata.remove(code):
+        raise HTTPException(400, "Nur nachgeladene Sprachen lassen sich entfernen.")
+    processing.forget_ocr_langs()
+    with connect() as con:
+        rest = [lang for lang in processing.split_ocr_langs(config.llm_config()["ocr_langs"]) if lang != code]
+        set_setting(con, "ocr_langs", "+".join(rest) or None)
+    return _ocr_lang_state()
 
 
 def _update_check() -> bool:
@@ -1880,6 +2079,11 @@ def _public_url() -> str:
 
 @app.patch("/settings")
 def patch_settings(body: SettingsIn2, admin: User = Depends(require_admin)):
+    ocr = processing.split_ocr_langs(body.ocr_langs or "")
+    have = processing.installed_ocr_langs()
+    if have and [lang for lang in ocr if lang not in have]:
+        raise HTTPException(400, f"OCR-Sprache nicht installiert: {', '.join(lang for lang in ocr if lang not in have)} "
+                                 f"(installiert: {', '.join(have)})")
     with connect() as con:
         if body.llm_tag_mode in ("free", "restricted"):
             set_setting(con, "llm_tag_mode", body.llm_tag_mode)
@@ -1888,13 +2092,15 @@ def patch_settings(body: SettingsIn2, admin: User = Depends(require_admin)):
         _patch_llm_servers(con, body)
         if body.return_window is not None:
             set_setting(con, "return_window", "1" if body.return_window else "0")
+        if body.blank_pages is not None:
+            set_setting(con, "blank_pages", "1" if body.blank_pages else "0")
         if body.llm_language in ("de", "en"):
             set_setting(con, "llm_language", body.llm_language)
         if body.update_check is not None:
             set_setting(con, "update_check", "1" if body.update_check else "0")
             set_setting(con, "update_checked", None)       # beim nächsten Blick neu nachsehen
-        if body.ocr_langs is not None and body.ocr_langs.strip():
-            set_setting(con, "ocr_langs", body.ocr_langs.strip())
+        if ocr:
+            set_setting(con, "ocr_langs", "+".join(ocr))
         if body.trash_days is not None:
             set_setting(con, "trash_days", str(max(1, min(body.trash_days, 365))))
         if body.duplicate_mode in ("reject", "allow"):

@@ -256,7 +256,7 @@ web app; the setting stored in the database then wins.
 | `PAPIGATOR_INBOX` | `$PAPIGATOR_DATA/inbox` | Scanner inbox; files in `<inbox>/<username>/` are imported for that user. |
 | `PAPIGATOR_INBOX_POLL` | `10` | Seconds between inbox scans. |
 | `PAPIGATOR_IMPORT_MAX_MB` | `4096` | Largest Paperless-ngx export ZIP accepted by `POST /import/paperless`; the command line importer has no limit. |
-| `PAPIGATOR_OCR_LANGS` | `deu+eng` | Tesseract languages. *Starting value.* |
+| `PAPIGATOR_OCR_LANGS` | `deu+eng` | Tesseract languages, joined with `+`. The image and the Proxmox installer include `deu`, `eng`, `fra`, `ita`, `spa` and `nld`; languages that aren’t installed are skipped. Any other Tesseract language (about 120, e.g. `pol`, `frk` for German Fraktur) can be added by an admin in the settings: the server then downloads the official `tessdata_fast` file from GitHub – only on that click, checked against a built-in checksum – into `$PAPIGATOR_DATA/tessdata`, so it survives updates. If you set `TESSDATA_PREFIX` yourself, the download is off and you place languages there by hand. Every extra language makes OCR a little slower. *Starting value.* |
 | `PAPIGATOR_LANGUAGE` | `de` | Language of AI-written titles, summaries and new tags, and of the weekly summary mail for accounts that have not chosen one (`de` or `en`). The web app follows the browser. *Starting value.* |
 | `PAPIGATOR_PUBLIC_URL` | – | External address used in share and upload links, e.g. `https://papigator.example.com`. *Starting value.* |
 | `PAPIGATOR_LLM_URL` | – | OpenAI-compatible API base URL, e.g. `http://ollama:11434/v1`. Empty = AI off. *Starting value.* |
@@ -436,7 +436,7 @@ Python 3.12, plus the system packages `tesseract-ocr` (with `-deu`, `-eng`, `-os
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt   # constraints: the exact tested versions
 PAPIGATOR_DATA=/var/lib/papigator PAPIGATOR_TOKEN=… PAPIGATOR_SECRET_KEY=… \
   uvicorn app.main:app --host 0.0.0.0 --port 8000
 # public share pages, optional – same data folder and secret key as the main service:

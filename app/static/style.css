@@ -960,6 +960,23 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 
 /* ---------- Willkommen / „Was ist neu“ (app/whatsnew.py) ---------- */
 .whatsnew-dialog { width: min(420px, 92vw); }
+/* Seiten bearbeiten (08.12.2026) */
+.pages-dialog { width: min(820px, 94vw); }
+.pe-grid { display: flex; flex-wrap: wrap; gap: 6px 0; align-items: stretch; max-height: 62vh; overflow-y: auto; padding: 2px; }
+.pe-card { width: 132px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.pe-img { width: 120px; height: 160px; display: grid; place-items: center; background: var(--surface); border: 1px solid var(--surface-border);
+  border-radius: 10px; overflow: hidden; }
+.pe-img img { max-width: 112px; max-height: 112px; transition: transform .15s; }
+.pe-img img.upright { max-width: 112px; max-height: 152px; }
+.pe-card.deleted .pe-img { opacity: .3; outline: 2px solid var(--danger); outline-offset: -2px; }
+.pe-tools { display: flex; align-items: center; gap: 4px; font-size: 12px; }
+.pe-tools .btn { padding: 3px 8px; font-size: 12px; }
+.pe-cut { width: 22px; align-self: stretch; border: 0; background: none; cursor: pointer; position: relative; color: var(--muted); padding: 0; }
+.pe-cut::before { content: ""; position: absolute; left: 50%; top: 6px; bottom: 30px; border-left: 2px dashed transparent; }
+.pe-cut:hover::before { border-left-color: var(--muted); }
+.pe-cut.on { color: var(--accent); }
+.pe-cut.on::before { border-left-color: var(--accent); }
+.pe-cut span { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); font-size: 14px; }
 .wn { position: relative; padding: 18px 20px 20px; display: flex; flex-direction: column; }
 .wn-skip { position: absolute; right: 10px; top: 8px; z-index: 2; font-size: 13px; }
 .wn-ill { --wn: color-mix(in srgb, var(--accent) 16%, var(--surface-solid)); --wn-line: color-mix(in srgb, var(--accent) 35%, transparent);
@@ -1324,3 +1341,7 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 /* Anmelde-Dienst auf der Anmeldeseite (30.11.2026) */
 .login-oidc { display: flex; justify-content: center; text-decoration: none; }
 .login-oidc.hidden { display: none; }
+
+/* OCR-Sprachen nachladen (08.12.2026) */
+.ocr-add select { flex: 1; min-width: 0; }
+.ocr-own { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 6px; }

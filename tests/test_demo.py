@@ -54,6 +54,8 @@ BLOCKED = [
     ("patch", "/settings", {"llm_url": "http://evil"}),
     ("patch", "/settings", {"public_url": "https://evil"}),
     ("post", "/settings/backup/run", None),
+    ("post", "/settings/ocr-languages/pol", None),
+    ("delete", "/settings/ocr-languages/pol", None),
     ("post", "/settings/backup/restore", {"name": "x", "confirm": "WIEDERHERSTELLEN"}),
     ("patch", "/settings/mail", {"mail_host": "evil"}),
     ("post", "/settings/mail/test", {}),
@@ -238,6 +240,7 @@ REVIEWED_ALLOWED = {
     ("POST", "/documents"),                   # Größe und Tageslimit (demo.QUOTA)
     ("POST", "/documents/merge"),             # Größe der Quellen und Tageslimit
     ("POST", "/documents/{doc_id}/reprocess"),  # OCR/KI erneut: Tageslimit
+    ("POST", "/documents/{doc_id}/pages/restore"),  # holt nur die eigene frühere Fassung zurück; Tageslimit
     ("POST", "/ask"),                         # ohne KI-Server bricht das freundlich ab
     ("POST", "/documents/{doc_id}/ask"),      # ebenso; liest nur, Rechte wie beim Öffnen
     ("POST", "/documents/owner"),
@@ -330,3 +333,22 @@ def test_crooked_host_header_does_not_skip_blocklist(demo_on, family):
     kim, _ = family
     r = kim.delete("/trash", headers={"host": "x?"})
     assert r.status_code == 403
+
+
+def test_demo_pages_rotate_and_split_yes_delete_no(demo_on, family):
+    """Seiten löschen ist in der Demo gesperrt (wie endgültiges Löschen), Drehen geht."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    from app.db import connect
+    kim, _ = family
+    w = PdfWriter()
+    for m in ("D1", "D2"):
+        w.add_page(PdfReader(io.BytesIO(make_pdf(m))).pages[0])
+    buf = io.BytesIO(); w.write(buf)
+    doc = kim.upload(content=buf.getvalue(), title="Demo-Stapel").json()
+    with connect() as con:
+        con.execute("UPDATE documents SET status='done', page_count=2 WHERE id=?", (doc["id"],))
+    r = kim.post(f"/documents/{doc['id']}/pages", json={"pages": [{"page": 1}]})
+    assert r.status_code == 403 and r.json()["detail"] == DENIED
+    r = kim.post(f"/documents/{doc['id']}/pages", json={"pages": [{"page": 1, "rotate": 90}, {"page": 2}]})
+    assert r.status_code == 200, r.text

@@ -686,6 +686,32 @@ def test_tag_typo_asks_before_creating(page):
     _drop(page, a, b)
 
 
+def test_tag_prefix_and_accents_suggest_existing(page):
+    """Tag-Vorschlag (09.12.2026): Anfang eines vorhandenen Tags („Wasser“ → „Wasserwerk“) und Akzente
+    („Electricite“ → „Électricité“) fragen nach – sprachunabhängig."""
+    a = _upload(page, "Vorschlag Vorlage", "2026-02-04")
+    _patch(page, a, {"tags": ["Wasserwerk", "Électricité"]})
+    b = _upload(page, "Vorschlag Ziel", "2026-02-05")
+    page.reload()
+    _open(page, "Vorschlag Ziel")
+    page.fill("#m-tag-input", "Wasser")
+    page.press("#m-tag-input", "Enter")
+    shown(page, "#m-tag-hint")
+    expect(page.locator("#m-tag-hint-text")).to_have_text("Meinst du „Wasserwerk“?")
+    page.click("#m-tag-hint-use")
+    hidden(page, "#m-tag-hint")
+    page.fill("#m-tag-input", "Electricite")
+    page.press("#m-tag-input", "Enter")
+    shown(page, "#m-tag-hint")
+    expect(page.locator("#m-tag-hint-text")).to_have_text("Meinst du „Électricité“?")
+    page.click("#m-tag-hint-new")              # bewusst neu: bleibt so, wie getippt
+    expect(page.locator("#m-tags")).to_contain_text("Electricite")
+    page.wait_for_timeout(400)
+    tags = page.evaluate(f"fetch('/documents/{b}').then(r => r.json()).then(d => d.tags.map(t => t.name))")
+    assert sorted(tags) == ["Electricite", "Wasserwerk"], tags
+    page.click("#back-btn")
+    _drop(page, a, b)
+
 def test_detail_history_lists_changes(page):
     """Verlauf (30.11.2026): lädt beim Aufklappen, zeigt Änderung mit altem → neuem Wert, Person und „Abgelegt“."""
     doc = _upload(page, "Verlauf Probe", "2026-03-04")

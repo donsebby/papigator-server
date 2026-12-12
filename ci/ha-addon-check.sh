@@ -16,7 +16,7 @@ ADDON=papigator-addon:check
 NAME=papigator-addon-check
 PORT=${HA_CHECK_PORT:-18200}
 B="http://127.0.0.1:$PORT"
-WORK=$(mktemp -d)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/papigator-check.XXXXXX")  # honours TMPDIR on macOS too (Colima only shares $HOME)
 PW="check-$(openssl rand -hex 8)"
 TOKEN=$(openssl rand -hex 24)
 

@@ -29,6 +29,18 @@ def _permanent(request: Request, _body) -> bool:
     return v not in ("", "0", "false", "no", "off", "f", "n")
 
 
+def _drops_pages(request: Request, body) -> bool:
+    """Seiten bearbeiten: Drehen und Teilen ja, Seiten löschen nein (wie endgültiges Löschen, 08.12.2026)."""
+    if not isinstance(body, dict) or not isinstance(body.get("pages"), list):
+        return False   # kaputtes JSON: das lehnt die Route selbst ab
+    m = re.match(r"^/documents/(\d+)/pages$", request.scope.get("path", ""))
+    if not m:
+        return False
+    with connect() as con:
+        r = con.execute("SELECT page_count FROM documents WHERE id=?", (int(m.group(1)),)).fetchone()
+    return bool(r and r[0] and len(body["pages"]) < r[0])
+
+
 # Beim eigenen Konto nur Anzeige-Einstellungen – Passwort und Name gehören allen, die das Konto benutzen
 ME_FIELDS = {"show_partner_in_overview", "pay_qr", "today_hidden"}
 
@@ -73,9 +85,12 @@ DENY: list[tuple[str, str, Optional[Callable]]] = [
     # Nichts endgültig löschen (Papierkorb bleibt wiederherstellbar)
     ("DELETE", "/trash", None),
     ("DELETE", "/documents/{doc_id}", _permanent),
+    ("POST", "/documents/{doc_id}/pages", _drops_pages),
     # Admin-Einstellungen, die nach draußen greifen (sind ohnehin nur für Admins)
     ("PATCH", "/settings", None),
     ("POST", "/settings/backup/run", None),
+    ("POST", "/settings/ocr-languages/{code}", None),     # lädt aus dem Netz
+    ("DELETE", "/settings/ocr-languages/{code}", None),
     ("POST", "/settings/backup/restore", None),
     ("PATCH", "/settings/mail", None),
     ("POST", "/settings/mail/test", None),
@@ -104,7 +119,9 @@ DENY: list[tuple[str, str, Optional[Callable]]] = [
 ]
 
 # Zählen zum Tageslimit pro Nutzer: alles, was ein neues PDF anlegt oder OCR/KI erneut laufen lässt
-QUOTA = {("POST", "/documents"), ("POST", "/documents/merge"), ("POST", "/documents/{doc_id}/reprocess")}
+QUOTA = {("POST", "/documents"), ("POST", "/documents/merge"), ("POST", "/documents/{doc_id}/reprocess"),
+         ("POST", "/documents/{doc_id}/pages"),      # Teilen legt neue Dokumente an, die OCR/KI durchlaufen
+         ("POST", "/documents/{doc_id}/pages/restore")}   # Text wird neu gelesen
 
 
 def _regex(path: str) -> re.Pattern:
@@ -156,7 +173,7 @@ async def guard(request: Request, call_next):
     hits = _match(method, path, _DENY)
     if hits:
         body = None
-        if any(c is _me_change for *_, c in hits):
+        if any(c in (_me_change, _drops_pages) for *_, c in hits):
             try:
                 body = json.loads(await request.body() or b"null")
             except ValueError:

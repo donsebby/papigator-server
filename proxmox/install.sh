@@ -40,6 +40,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   python3 python3-venv ca-certificates curl openssl \
   tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng tesseract-ocr-osd \
+  tesseract-ocr-fra tesseract-ocr-ita tesseract-ocr-spa tesseract-ocr-nld \
   ghostscript qpdf unpaper pngquant poppler-utils >/dev/null
 
 # 2. Source code of the chosen release
@@ -84,7 +85,10 @@ if [ ! -x "$APP/venv/bin/python" ]; then
 fi
 say "Installing Python packages (takes a few minutes the first time) …"
 "$APP/venv/bin/python" -m pip install -q --disable-pip-version-check --upgrade pip
-"$APP/venv/bin/python" -m pip install -q --disable-pip-version-check -r "$APP/server.new/requirements.txt"
+# constraints.txt pins the exact versions this release was tested with
+CONSTRAINTS=()
+[ -f "$APP/server.new/constraints.txt" ] && CONSTRAINTS=(-c "$APP/server.new/constraints.txt")
+"$APP/venv/bin/python" -m pip install -q --disable-pip-version-check -r "$APP/server.new/requirements.txt" "${CONSTRAINTS[@]}"
 [ -d "$APP/server" ] && mv "$APP/server" "$APP/server.old"
 mv "$APP/server.new" "$APP/server"
 

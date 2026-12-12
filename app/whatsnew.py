@@ -39,6 +39,21 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    {"id": "2026-12-08", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        # Nur Web, bis App 1.0.3 mit „Seiten bearbeiten“ im App Store ist (Entscheidung 29.11.2026) – dann eine iOS-Karte
+        {"anim": "scan", "only": "web", "de": ("Seiten bearbeiten", "Seiten drehen, einzelne löschen oder einen Stapel Briefe in mehrere "
+                                "Dokumente teilen – im Dokument unter „Seiten bearbeiten“."),
+         "en": ("Edit pages", "Rotate pages, delete single ones or split a stack of letters into several documents – "
+                "“Edit pages” in a document.")},
+        {"anim": "scan", "only": "web", "de": ("Leere Rückseiten weg", "Wer beidseitig scannt: Admins schalten in den "
+                                               "Einstellungen ein, dass leere Seiten beim Eingang verschwinden."),
+         "en": ("No more blank backs", "Scanning both sides? Admins can turn on in Settings that blank pages are removed "
+                "on arrival.")},
+        {"anim": "search", "only": "web", "de": ("Texterkennung in jeder Sprache", "Polnisch, Türkisch, alte Fraktur … "
+                                                 "Admins laden in den Einstellungen jede der rund 120 Sprachen mit einem Klick nach."),
+         "en": ("Text recognition in any language", "Polish, Turkish, old German Fraktur … Admins add any of about 120 "
+                "languages in Settings with one click.")},
+    ]},
     {"id": "2026-12-04", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
         {"anim": "money", "only": "web", "de": ("Steuer-Paket mit einem Klick", "Auf der Karte „Steuerjahr“ unter „Heute“ lädt "
                                                 "„Steuer-Paket“ alle steuerrelevanten Belege des Jahres: Handwerker, Spenden und "

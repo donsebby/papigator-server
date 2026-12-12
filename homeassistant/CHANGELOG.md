@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.12.12
+
+- Edit pages: rotate, delete or split a document into several (web and iOS app). Split-off parts are recognized
+  again; the original goes to the trash
+- Optional: remove blank pages (back sides of duplex scans) on arrival – Settings → AI recognition
+- Removing pages (by hand or as blank pages) can be undone: “Bring back the original pages” in the page editor, for as
+  long as the trash keeps documents
+- Installed OCR languages show up in the settings without a restart
+- Tag suggestions in any language: typing the start of an existing tag (“Insur” → “Insurance”) or leaving out accents
+  (“Electricite” → “Électricité”) now asks “Did you mean …?” too (web and iOS app)
+- Any OCR language: admins add one of the ~120 Tesseract languages in Settings → AI recognition. The server downloads
+  the official file from GitHub only on that click, checks it against a built-in checksum and keeps it in the data
+  folder, so it survives updates; downloaded languages can be removed again
+- Retention periods and the tax package say that they follow German law
+- OCR: French, Italian, Spanish and Dutch are included now (image and Proxmox installer). Choose them in the
+  settings, e.g. `deu+eng+fra`; the settings list the installed languages and refuse missing ones, and a
+  language that isn’t installed is skipped instead of making every OCR fail
+
 ## 2026.12.04.2
 
 - Fix: every request failed with error 500 in fresh installs and images built on 4 December 2026 – a new

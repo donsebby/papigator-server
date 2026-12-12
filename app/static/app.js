@@ -13,6 +13,9 @@ if (state.mode === "folders" && history.state && "folder" in history.state) stat
 if (state.sort.includes("_")) state.sort = "date";  // alte gespeicherte Werte
 
 // ---------- API ----------
+// Ein 401 bricht laufende Abläufe gewollt ab (die Anmeldung ist dann schon zu sehen) – kein Fehler für die Konsole,
+// z. B. wenn man sich abmeldet, während die Einstellungen noch laden
+window.addEventListener("unhandledrejection", (e) => { if (e.reason?.message === "401") e.preventDefault(); });
 async function api(path, opts = {}) {
   const r = await fetch(path, { credentials: "same-origin", ...opts });
   if (r.status === 401 && !path.startsWith("/auth/")) { showLogin(); throw new Error("401"); }
@@ -2781,6 +2784,8 @@ const HISTORY_FIELDS = () => ({
   expires_on: tr("Gültig bis"), service_next: tr("Nächster Termin"), owner_id: tr("Gehört"), tags: tr("Tags"),
   created: tr("Abgelegt"), ai: tr("Von der KI erkannt"), trash: tr("In den Papierkorb gelegt"),
   restore: tr("Wiederhergestellt"), accepted: tr("Übernommen"),
+  pages: tr("Seiten"), pages_edited: tr("Seiten geändert"), split: tr("Aufgeteilt in"), split_from: tr("Abgetrennt von"),
+  blank_removed: tr("Leere Seiten entfernt"), pages_restored: tr("Seiten zurückgeholt"),
 });
 function historyValue(field, v) {
   if (v == null || v === "") return "";
@@ -2866,7 +2871,8 @@ $("#m-ask-form").onsubmit = (e) => { e.preventDefault(); docAsk($("#m-ask-input"
 // Breit: PDF links eingebettet. Handy: nur das erste Blatt als Vorschau (antippen öffnet das PDF) – kein iframe laden
 function setDetailPdf(d) {
   const phone = phoneDetail.matches;
-  setPdf(phone || !d ? null : `${d.file_url}#view=FitH`);
+  // ?v=: nach dem Drehen/Löschen von Seiten (08.12.2026) nicht die alte Fassung aus dem Browser-Speicher zeigen
+  setPdf(phone || !d ? null : `${d.file_url}?v=${enc(d.updated_at)}#view=FitH`);
   if (!d) return;
   $("#pdf-preview").href = d.file_url;
   const ready = d.status === "done" || d.status === "tagging";
@@ -2923,6 +2929,7 @@ function fillCard(d) {
     if (el.id !== "m-note-text") el.disabled = ro;
   $("#m-no-date").disabled = ro;
   for (const el of ["#delete-btn", "#reprocess-btn"]) $(el).disabled = !d.can_edit;
+  $("#pages-btn").disabled = !d.can_edit || !(d.status === "done" || d.status === "tagging") || !d.page_count;
   if (!saver.pending.get("tags")) renderMetaTags(d.tags.map((t) => t.name));
   renderDocPersons(d);
   for (const el of $("#detail .meta").querySelectorAll("input.fv")) fitInput(el);
@@ -3623,9 +3630,10 @@ function addTypedTag(input, force = false) {
   input.value = "";
   if (!names.some((n) => n.toLowerCase() === v.toLowerCase())) saveTags([...names, v]);
 }
-// Tippfehler bei Tags: Abstand (Damerau-Levenshtein, Groß/Klein egal) zu vorhandenen Tags; kurze Namen höchstens
-// 1, längere höchstens 2 Zeichen. Nur Zahlen verschieden („2025“/„2026“) zählt nicht. Gleiche Regel in der App
-// (TagSimilarity.swift).
+// Tippfehler bei Tags: Abstand (Damerau-Levenshtein, Groß/Klein und Akzente egal) zu vorhandenen Tags; kurze Namen
+// höchstens 1, längere höchstens 2 Zeichen. Nur Zahlen verschieden („2025“/„2026“) zählt nicht. Sonst Anfang eines
+// vorhandenen Tags („Wasser“ → „Wasserwerk“, „Insur“ → „Insurance“, 09.12.2026) – sprachunabhängig, bei mehreren der
+// kürzeste (dann der meistbenutzte); ein passender Anfang geht einem Tippfehler-Treffer vor. Gleiche Regel in der App (TagSimilarity.swift).
 function tagDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;
@@ -3636,19 +3644,33 @@ function tagDistance(a, b) {
   }
   return d[a.length][b.length];
 }
+// Vergleichsform: klein, ohne Akzente („Électricité“ = „electricite“, „Gebühren“ = „gebuhren“), Leerraum vereinheitlicht
+function tagKey(s) {
+  return [...s.trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ")];
+}
 function similarTag(name, tags) {
-  const v = name.trim().toLowerCase();
-  if (v.length < 4 || tags.some((t) => t.name.toLowerCase() === v)) return null;
+  const raw = name.trim().toLowerCase();
+  const v = tagKey(name);
+  if (v.length < 4 || tags.some((t) => t.name.trim().toLowerCase() === raw)) return null;
+  const vs = v.join("");
   const letters = (s) => s.replace(/[0-9\s]/g, "");
   let best = null;
+  let prefix = null;
   for (const t of tags) {
-    const n = t.name.toLowerCase();
-    if (/\d/.test(v + n) && letters(v) === letters(n)) continue;
+    const n = tagKey(t.name);
+    const ns = n.join("");
+    if (/\d/.test(vs + ns) && letters(vs) === letters(ns)) continue;
     const max = Math.min(v.length, n.length) <= 5 ? 1 : 2;
     const dist = tagDistance(v, n);
     if (dist <= max && (!best || dist < best.dist || (dist === best.dist && (t.count || 0) > (best.t.count || 0)))) best = { t, dist };
+    if (n.length > v.length && ns.startsWith(vs)
+        && (!prefix || n.length < prefix.len || (n.length === prefix.len && (t.count || 0) > (prefix.t.count || 0)))) {
+      prefix = { t, len: n.length };
+    }
   }
-  return best ? best.t.name : null;
+  // Passt der Anfang eines Tags genau, gewinnt er („Autov“ → „Autoversicherung“, nicht „Auto“); nur Akzent-Gleiche davor
+  if (best && best.dist === 0) return best.t.name;
+  return prefix ? prefix.t.name : best ? best.t.name : null;
 }
 function showTagHint(typed, near) {
   $("#m-tag-hint-text").textContent = tr("Meinst du „{name}“?", { name: near });
@@ -3777,6 +3799,189 @@ $("#reprocess-btn").onclick = async () => {
   toast(tr("Wird erneut analysiert")); closeDetail();
 };
 $("#back-btn").onclick = () => history.back();
+
+// ---------- Seiten bearbeiten (08.12.2026, Server POST /documents/{id}/pages) ----------
+const pe = { doc: null, pages: [] };
+function peRender() {
+  const grid = $("#pe-grid");
+  grid.innerHTML = "";
+  pe.pages.forEach((p, i) => {
+    if (i > 0) {
+      const cut = document.createElement("button");
+      cut.type = "button"; cut.className = "pe-cut" + (p.split ? " on" : "");
+      cut.title = p.split ? tr("Nicht trennen") : tr("Hier trennen");
+      cut.setAttribute("aria-label", cut.title);
+      cut.innerHTML = "<span>✂</span>";
+      cut.onclick = () => { p.split = !p.split; peRender(); };
+      grid.append(cut);
+    }
+    const card = document.createElement("div");
+    card.className = "pe-card" + (p.del ? " deleted" : "");
+    const upright = p.rotate % 180 === 0;
+    card.innerHTML = `<div class="pe-img"><img loading="lazy" class="${upright ? "upright" : ""}" style="transform:rotate(${p.rotate}deg)" alt=""
+        src="/documents/${pe.doc.id}/pages/${p.page}?v=${enc(pe.doc.updated_at)}"></div>
+      <div class="pe-tools"><span class="muted">${esc(tr("Seite {n}", { n: p.page }))}</span>
+        <button type="button" class="btn" data-act="rot" title="${esc(tr("Drehen"))}" aria-label="${esc(tr("Drehen"))}">↻</button>
+        <button type="button" class="btn${p.del ? "" : " danger"}" data-act="del">${esc(p.del ? tr("Behalten") : tr("Löschen"))}</button></div>`;
+    card.querySelector('[data-act="rot"]').onclick = () => { p.rotate = (p.rotate + 90) % 360; peRender(); };
+    card.querySelector('[data-act="del"]').onclick = () => { p.del = !p.del; peRender(); };
+    grid.append(card);
+  });
+  const body = peBody();
+  const parts = body.filter((x, i) => i === 0 || x.split).length;
+  const removed = pe.pages.filter((p) => p.del).length;
+  const bits = [trn(body.length, "1 Seite bleibt", "{n} Seiten bleiben")];
+  if (removed) bits.push(trn(removed, "1 gelöscht", "{n} gelöscht"));
+  if (parts > 1) bits.push(tr("wird zu {n} Dokumenten", { n: parts }));
+  $("#pe-summary").textContent = body.length ? bits.join(" · ") : tr("Mindestens eine Seite muss bleiben");
+  $("#pe-save").disabled = !body.length;
+}
+// Ein Schnitt vor einer gelöschten Seite gilt für die nächste behaltene
+function peBody() {
+  const out = [];
+  let cut = false;
+  for (const p of pe.pages) {
+    if (p.split) cut = true;
+    if (p.del) continue;
+    out.push({ page: p.page, rotate: p.rotate, split: cut && out.length > 0 });
+    cut = false;
+  }
+  return out;
+}
+// OCR-Sprachen nachladen (08.12.2026): jede Tesseract-Sprache per Klick; Namen aus dem Browser (Intl.DisplayNames)
+const OCR_NAMES = { frk: "Deutsch (Fraktur)", enm: "Mittelenglisch", frm: "Mittelfranzösisch", grc: "Altgriechisch",
+  bod: "Tibetisch", dzo: "Dzongkha", iku: "Inuktitut", syr: "Syrisch" };
+const OCR_SUFFIX = { vert: "senkrecht", sim: "vereinfacht", tra: "traditionell", cyrl: "kyrillisch",
+  latn: "lateinisch", old: "alte Schrift" };
+let _ocrDisplay = null;
+function ocrLangName(code) {
+  const [base, ...rest] = code.split("_");
+  let name = OCR_NAMES[code] ? tr(OCR_NAMES[code]) : null;
+  if (!name) {
+    try {
+      _ocrDisplay = _ocrDisplay || new Intl.DisplayNames([LANG], { type: "language", fallback: "none" });
+      name = _ocrDisplay.of(base) || null;
+    } catch { name = null; }
+  }
+  if (!name) return code;
+  const extra = rest.map((x) => (OCR_SUFFIX[x] ? tr(OCR_SUFFIX[x]) : x)).join(", ");
+  return extra ? `${name} (${extra})` : name;
+}
+function renderOcrLangs(st) {
+  $("#s-ocr-langs").value = st.ocr_langs || "";
+  $("#s-ocr-hint").textContent = (st.ocr_installed || []).length
+    ? tr("Installiert: {langs}. Mehrere mit + verbinden, z. B. deu+eng+fra – jede weitere Sprache macht die Erkennung etwas langsamer.", { langs: st.ocr_installed.join(", ") })
+    : "";
+  const can = !!st.can_download;
+  $("#s-ocr-add-row").classList.toggle("hidden", !can);
+  $("#s-ocr-source").classList.toggle("hidden", !can);
+  const sel = $("#s-ocr-add");
+  const missing = st.languages.filter((l) => !l.installed)
+    .map((l) => ({ ...l, name: ocrLangName(l.code) }))
+    .sort((a, b) => a.name.localeCompare(b.name, LOC));
+  sel.replaceChildren(sel.options[0]);
+  for (const l of missing) {
+    const o = document.createElement("option");
+    o.value = l.code;
+    o.textContent = `${l.name} – ${l.code} (${(l.size / 1e6).toLocaleString(LOC, { maximumFractionDigits: 1 })} MB)`;
+    sel.append(o);
+  }
+  sel.value = "";
+  $("#s-ocr-add-btn").disabled = true;
+  const own = st.languages.filter((l) => l.removable);
+  const box = $("#s-ocr-own");
+  box.classList.toggle("hidden", !own.length);
+  box.replaceChildren();
+  if (own.length) {
+    const label = document.createElement("span");
+    label.className = "muted small";
+    label.textContent = tr("Nachgeladen:");
+    box.append(label);
+  }
+  for (const l of own) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.dataset.code = l.code;
+    b.title = tr("Sprache entfernen");
+    b.innerHTML = `<span></span><span class="x" aria-hidden="true">×</span>`;
+    b.firstChild.textContent = `${ocrLangName(l.code)} – ${l.code}`;
+    b.setAttribute("aria-label", tr("{lang} entfernen", { lang: ocrLangName(l.code) }));
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        renderOcrLangs(await api(`/settings/ocr-languages/${encodeURIComponent(l.code)}`, { method: "DELETE" }));
+        toast(tr("{lang} entfernt", { lang: ocrLangName(l.code) }));
+      } catch (e) {
+        b.disabled = false;
+        toast(e.message, 4000);
+      }
+    };
+    box.append(b);
+  }
+}
+async function loadOcrLangs() {
+  renderOcrLangs(await api("/settings/ocr-languages"));
+}
+$("#s-ocr-add").onchange = () => { $("#s-ocr-add-btn").disabled = !$("#s-ocr-add").value; };
+$("#s-ocr-add-btn").onclick = async () => {
+  const code = $("#s-ocr-add").value;
+  if (!code) return;
+  const btn = $("#s-ocr-add-btn");
+  btn.disabled = true;
+  btn.textContent = tr("Lädt …");
+  try {
+    renderOcrLangs(await api(`/settings/ocr-languages/${encodeURIComponent(code)}`, { method: "POST" }));
+    toast(tr("{lang} geladen und eingeschaltet", { lang: ocrLangName(code) }));
+  } catch (e) {
+    btn.disabled = false;
+    toast(e.message, 5000);
+  } finally {
+    btn.textContent = tr("Laden");
+  }
+};
+$("#pages-btn").onclick = async () => {
+  await saver.chain;
+  const d = state.current;
+  if (!d || !d.page_count) return;
+  pe.doc = d;
+  pe.pages = Array.from({ length: d.page_count }, (_, i) => ({ page: i + 1, rotate: 0, del: false, split: false }));
+  peRender();
+  $("#pe-restore").classList.toggle("hidden", !d.pages_restorable);
+  showDialog($("#pages-dialog"));
+};
+// Entfernte Seiten (von Hand oder „leere Seiten“) zurückholen – geht so lange wie der Papierkorb
+$("#pe-restore").onclick = async () => {
+  if (!confirm(tr("Die Seiten so zurückholen, wie sie vor dem ersten Entfernen waren?"))) return;
+  try {
+    const r = await api(`/documents/${pe.doc.id}/pages/restore`, { method: "POST" });
+    $("#pages-dialog").close();
+    toast(tr("Seiten zurückgeholt"));
+    await openDetail(r.id);
+  } catch (e) {
+    toast(e.message, 4000);
+  }
+};
+$("#pe-save").onclick = async () => {
+  const body = peBody();
+  if (!body.length) return;
+  $("#pe-save").disabled = true;
+  try {
+    const r = await api(`/documents/${pe.doc.id}/pages`, json("POST", { pages: body }));
+    $("#pages-dialog").close();
+    if (r.documents) {
+      toast(tr("In {n} Dokumente geteilt – sie werden jetzt erkannt", { n: r.documents.length }), 4000);
+      closeDetail();
+    } else {
+      toast(tr("Gespeichert"));
+      await openDetail(r.id);
+    }
+  } catch (e) {
+    toast(e.message, 4000);
+  } finally {
+    $("#pe-save").disabled = false;
+  }
+};
 // Tastatur (27.11.2026): Karten, Chips und die „Hochladen“-Beschriftung sind keine echten Knöpfe – Enter und Leertaste
 // lösen sie trotzdem aus
 document.addEventListener("keydown", (e) => {
@@ -3971,8 +4176,13 @@ async function openSettings() {
   if (me.is_admin) renderLlmCloud(cfg);
   $("#s-llm-restricted").checked = cfg.llm_tag_mode === "restricted";
   $("#s-return-window").checked = !!cfg.return_window;
+  $("#s-blank-pages").checked = !!cfg.blank_pages;
   $("#s-llm-lang").value = cfg.llm_language === "en" ? "en" : "de";
   $("#s-ocr-langs").value = cfg.ocr_langs || "";
+  $("#s-ocr-hint").textContent = (cfg.ocr_installed || []).length
+    ? tr("Installiert: {langs}. Mehrere mit + verbinden, z. B. deu+eng+fra – jede weitere Sprache macht die Erkennung etwas langsamer.", { langs: cfg.ocr_installed.join(", ") })
+    : "";
+  if (me.is_admin) loadOcrLangs().catch(() => {});
   $("#s-llm-result").classList.add("hidden");
   $("#s-llm-result2").classList.add("hidden");
   $("#s-storage").classList.toggle("hidden", !me.is_admin);
@@ -4262,6 +4472,7 @@ $("#s-ai-save").onclick = async () => {
     llm_tag_mode: $("#s-llm-restricted").checked ? "restricted" : "free", ocr_langs: $("#s-ocr-langs").value.trim(),
     llm_cloud_tag: $("#s-llm-cloud-tag").checked, llm_cloud_ask: $("#s-llm-cloud-ask").checked,
     return_window: $("#s-return-window").checked, llm_language: $("#s-llm-lang").value,
+    blank_pages: $("#s-blank-pages").checked,
   };
   for (const sfx of ["", "2"]) {
     const key = $(`#s-llm-key${sfx}`).value.trim();

@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 from pypdf import PdfReader, PdfWriter
 
-from . import config
+from . import config, tessdata
 
 log = logging.getLogger("papigator.processing")
 
@@ -23,6 +23,43 @@ def doc_path(doc_id: int) -> Path:
 
 def thumb_path(doc_id: int) -> Path:
     return config.THUMBS_DIR / f"{doc_id}.jpg"
+
+
+def original_path(doc_id: int) -> Path:
+    """Fassung vor dem ersten Entfernen von Seiten (von Hand oder leere Seiten) – so lange wie der Papierkorb."""
+    return config.DATA_DIR / "originals" / f"{doc_id}.pdf"
+
+
+def keep_original(doc_id: int) -> None:
+    """Vor dem ersten Ändern der Seiten die PDF aufheben; spätere Änderungen überschreiben sie nicht."""
+    dest = original_path(doc_id)
+    if dest.exists():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    shutil.copy2(doc_path(doc_id), tmp)
+    tmp.replace(dest)
+
+
+def remove_files(doc_id: int) -> None:
+    for p in (doc_path(doc_id), thumb_path(doc_id), original_path(doc_id)):
+        p.unlink(missing_ok=True)
+
+
+def tool_env() -> dict:
+    """pdftoppm & Co.: beschreibbarer Ordner für den Schrift-Zwischenspeicher – sonst baut Fontconfig ihn bei jedem
+    Aufruf neu („No writable cache directories“, 08.12.2026); dazu nachgeladene OCR-Sprachen (tessdata.py)."""
+    import os
+    env = dict(os.environ)
+    cache = config.DATA_DIR / "cache"
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        env["XDG_CACHE_HOME"] = str(cache)
+    except OSError:
+        pass
+    if tess := tessdata.prefix():
+        env["TESSDATA_PREFIX"] = tess
+    return env
 
 
 def page_count(pdf: Path) -> int:
@@ -65,17 +102,63 @@ def has_enough_text(text: str, pages: int) -> bool:
     return len(text) > 40 * max(pages, 1)
 
 
+_installed_langs: list[str] | None = None
+_installed_at = 0.0
+LANGS_TTL = 600   # Sekunden – ein nachinstalliertes Sprachpaket erscheint ohne Neustart
+
+
+def installed_ocr_langs() -> list[str]:
+    """Tesseract-Sprachen, die auf diesem Server installiert sind (ohne osd); leer, wenn tesseract fehlt."""
+    global _installed_langs, _installed_at
+    import time
+    if _installed_langs is None or time.monotonic() - _installed_at > LANGS_TTL:
+        _installed_at = time.monotonic()
+        try:
+            out = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20,
+                                 env=tool_env())
+            lines = (out.stdout or out.stderr).splitlines()
+            _installed_langs = sorted({l.strip() for l in lines[1:]
+                                       if re.fullmatch(r"[a-z_A-Z]+", l.strip()) and l.strip() != "osd"})
+        except (OSError, subprocess.SubprocessError):
+            _installed_langs = []
+    return _installed_langs
+
+
+def forget_ocr_langs() -> None:
+    """Nach dem Nachladen/Entfernen einer Sprache die Liste sofort neu lesen."""
+    global _installed_langs
+    _installed_langs = None
+
+
+def split_ocr_langs(value: str) -> list[str]:
+    return [l for l in re.split(r"[+,\s]+", value or "") if l]
+
+
+def ocr_langs() -> str:
+    """Die eingestellten OCR-Sprachen, beschränkt auf installierte – eine fehlende Sprache ließe jede OCR scheitern."""
+    wanted = split_ocr_langs(config.llm_config()["ocr_langs"])
+    have = installed_ocr_langs()
+    if not have:                       # Sprachliste unbekannt: so lassen, wie eingestellt
+        return "+".join(wanted) or "deu+eng"
+    usable = [l for l in wanted if l in have]
+    if len(usable) < len(wanted):
+        log.warning("OCR-Sprachen nicht installiert, übersprungen: %s", ", ".join(l for l in wanted if l not in have))
+    if not usable:
+        usable = [l for l in ("deu", "eng") if l in have] or have[:1]
+    return "+".join(usable)
+
+
 def run_ocr(pdf: Path) -> str:
     """OCR in-place (fügt Textebene hinzu) und gibt den Text zurück."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "ocr.pdf"
         sidecar = Path(tmp) / "ocr.txt"
         cmd = [
-            sys.executable, "-m", "ocrmypdf", "-l", config.llm_config()["ocr_langs"], "--skip-text", "--rotate-pages",
+            sys.executable, "-m", "ocrmypdf", "-l", ocr_langs(), "--skip-text", "--rotate-pages",
             "--deskew", "--optimize", "1", "--sidecar", str(sidecar),
             "--quiet", str(pdf), str(out),
         ]
-        subprocess.run(cmd, check=True, timeout=600)
+        subprocess.run(cmd, check=True, timeout=600, env=tool_env())
         shutil.move(str(out), str(pdf))
         ocr_text = sidecar.read_text(errors="ignore").strip() if sidecar.exists() else ""
         return ocr_text or extract_text(pdf)
@@ -88,7 +171,7 @@ def make_thumbnail(pdf: Path, thumb: Path) -> None:
             ["pdftoppm", "-f", "1", "-l", "1", "-jpeg", "-r", "60",
              "-scale-to-x", str(config.llm_config()["thumb_width"]), "-scale-to-y", "-1",
              str(pdf), str(prefix)],
-            check=True, timeout=60,
+            check=True, timeout=60, env=tool_env(),
         )
         files = sorted(Path(tmp).glob("t*.jpg"))
         if files:
@@ -102,6 +185,85 @@ def merge_pdfs(sources: list[Path], target: Path) -> None:
             writer.add_page(page)
     with open(target, "wb") as f:
         writer.write(f)
+
+
+# ---------- Seiten: drehen, löschen, teilen, leere Seiten (08.12.2026) ----------
+
+ROTATIONS = (0, 90, 180, 270)
+
+
+def write_pages(src: Path, pages: list[tuple[int, int]], target: Path) -> None:
+    """Neue PDF aus Seiten von src: (Seite ab 0, Drehung im Uhrzeigersinn) in der angegebenen Reihenfolge."""
+    reader = PdfReader(str(src))
+    writer = PdfWriter()
+    for index, rotate in pages:
+        page = writer.add_page(reader.pages[index])
+        if rotate:
+            page.rotate(rotate)
+    tmp = target.with_name(target.name + ".tmp")
+    with open(tmp, "wb") as f:
+        writer.write(f)
+    tmp.replace(target)            # erst ganz geschrieben, dann tauschen – nie eine halbe PDF im Archiv
+
+
+def render_page(pdf: Path, page: int, width: int = 300) -> bytes:
+    """Eine Seite (ab 1) als JPEG, für die Seitenansicht beim Bearbeiten."""
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / "p"
+        subprocess.run(["pdftoppm", "-f", str(page), "-l", str(page), "-jpeg", "-r", "72", "-singlefile",
+                        "-scale-to-x", str(width), "-scale-to-y", "-1", str(pdf), str(prefix)],
+                       check=True, timeout=60, env=tool_env())
+        return (Path(tmp) / "p.jpg").read_bytes()
+
+
+# Gescannte Rückseiten: fast nur Weiß. Gemessen (08.12.2026, A4-Scan, pdftoppm 50 dpi, Rand 3 % abgeschnitten,
+# Punkte dunkler als 160): leere Seite mit Staub und Scannerkante ~0,00001, Seite nur mit der Fußzeile „Seite 2 von 2“
+# ~0,00036, durchscheinende Rückseite 0. Im Zweifel bleibt eine Seite – lieber eine leere zu viel als Inhalt weg.
+BLANK_DPI = 50
+BLANK_INK = 0.0001
+
+
+def ink_ratio(img) -> float:
+    """Anteil dunkler Punkte, ohne einen schmalen Rand (Scannerkanten)."""
+    g = img.convert("L")
+    w, h = g.size
+    mx, my = int(w * 0.03), int(h * 0.03)
+    g = g.crop((mx, my, w - mx, h - my))
+    hist = g.histogram()
+    total = sum(hist) or 1
+    return sum(hist[:160]) / total
+
+
+def blank_pages(pdf: Path) -> list[int]:
+    """Seiten (ab 0) ohne Text und fast ohne Tinte. Nie alle – eine leere Ein-Seiten-PDF bleibt, wie sie ist."""
+    from PIL import Image
+    reader = PdfReader(str(pdf))
+    n = len(reader.pages)
+    if n < 2:
+        return []
+    candidates = []
+    for i, page in enumerate(reader.pages):
+        try:
+            if (page.extract_text() or "").strip():
+                continue
+        except Exception:
+            continue
+        candidates.append(i)
+    if not candidates:
+        return []
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / "b"
+        subprocess.run(["pdftoppm", "-gray", "-r", str(BLANK_DPI), str(pdf), str(prefix)], check=True, timeout=300,
+                       env=tool_env())
+        files = sorted(Path(tmp).glob("b*.pgm"))
+        if len(files) != n:
+            return []
+        for i in candidates:
+            with Image.open(files[i]) as img:
+                if ink_ratio(img) < BLANK_INK:
+                    out.append(i)
+    return out if len(out) < n else []
 
 
 # ---------- Tagging ----------

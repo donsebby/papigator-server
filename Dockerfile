@@ -15,8 +15,9 @@ FROM python:3.12-slim-trixie AS build
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 # Current pip: older resolvers (25.0) fail on ocrmypdf's pikepdf[pdfa] requirement
 RUN python -m venv /venv && /venv/bin/pip install --upgrade pip
-COPY requirements.txt /tmp/requirements.txt
-RUN /venv/bin/pip install -r /tmp/requirements.txt
+# constraints.txt: the exact versions this release was tested with (a new upstream release can't break the build)
+COPY requirements.txt constraints.txt /tmp/
+RUN /venv/bin/pip install -r /tmp/requirements.txt -c /tmp/constraints.txt
 
 
 # ---------- Runtime ----------
@@ -27,11 +28,12 @@ LABEL org.opencontainers.image.title="Papigator server" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # OCR toolchain used by ocrmypdf (same packages as a bare-metal install):
-# tesseract with German + English (+ OSD for page rotation), ghostscript, qpdf, unpaper, pngquant,
+# tesseract with German, English, French, Italian, Spanish, Dutch (+ OSD for page rotation), ghostscript, qpdf, unpaper, pngquant,
 # poppler-utils (pdftoppm for thumbnails). Add more tesseract-ocr-<lang> packages here if needed.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng tesseract-ocr-osd \
+      tesseract-ocr-fra tesseract-ocr-ita tesseract-ocr-spa tesseract-ocr-nld \
       ghostscript qpdf unpaper pngquant poppler-utils \
       tini tzdata \
  && rm -rf /var/lib/apt/lists/*

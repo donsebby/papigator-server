@@ -16,7 +16,7 @@ TEMPLATE=templates/papigator.xml
 NAME=papigator-unraid-check
 PORT=${UNRAID_CHECK_PORT:-18100}
 B="http://127.0.0.1:$PORT"
-WORK=$(mktemp -d)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/papigator-check.XXXXXX")  # honours TMPDIR on macOS too (Colima only shares $HOME)
 PW="check-$(openssl rand -hex 8)"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }

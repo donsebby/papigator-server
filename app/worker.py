@@ -54,8 +54,13 @@ def ocr_one(doc_id: int) -> None:
     pdf = processing.doc_path(doc_id)
     with connect() as con:
         con.execute("UPDATE documents SET status='processing', error=NULL WHERE id=?", (doc_id,))
-        row = con.execute("SELECT text, text_source FROM documents WHERE id=?", (doc_id,)).fetchone()
+        row = con.execute("SELECT text, text_source, page_count FROM documents WHERE id=?", (doc_id,)).fetchone()
+        drop_blank = get_setting(con, "blank_pages") == "1"
     try:
+        # Leere Seiten (Rückseiten beim Duplex-Scan) nur beim ersten Durchlauf eines neuen Scans entfernen –
+        # nie beim Neu-Erkennen und nie, wenn das Gerät schon Text mitgeschickt hat (08.12.2026)
+        if drop_blank and not row["page_count"] and not row["text"]:
+            remove_blank_pages(doc_id, pdf)
         pages = processing.page_count(pdf)
         text, source = (row["text"] or ""), (row["text_source"] or "")
         if not text:
@@ -68,9 +73,12 @@ def ocr_one(doc_id: int) -> None:
                     text, source = ocr_text, "ocr"
         processing.make_thumbnail(pdf, processing.thumb_path(doc_id))
         with connect() as con:
+            # llm_status 'keep': nur der Text war neu zu lesen (Seiten gelöscht/wiederhergestellt) – keine neue KI-Runde
             con.execute(
-                "UPDATE documents SET text=?, text_source=?, page_count=?, status='tagging', "
-                "llm_status=CASE WHEN llm_status='refill_p' THEN 'refill_p' ELSE 'pending' END WHERE id=?",
+                "UPDATE documents SET text=?, text_source=?, page_count=?, "
+                "status=CASE WHEN llm_status='keep' THEN 'done' ELSE 'tagging' END, "
+                "llm_status=CASE WHEN llm_status='refill_p' THEN 'refill_p' WHEN llm_status='keep' THEN 'done' "
+                "ELSE 'pending' END WHERE id=?",
                 (text, source, pages, doc_id),
             )
             processing.apply_rules(con, doc_id, text)
@@ -80,6 +88,24 @@ def ocr_one(doc_id: int) -> None:
         log.exception("Dokument %s: OCR fehlgeschlagen", doc_id)
         with connect() as con:
             con.execute("UPDATE documents SET status='error', error=? WHERE id=?", (str(e)[:500], doc_id))
+
+
+def remove_blank_pages(doc_id: int, pdf) -> int:
+    try:
+        blank = processing.blank_pages(pdf)
+    except Exception:
+        log.exception("Dokument %s: Suche nach leeren Seiten fehlgeschlagen", doc_id)
+        return 0
+    if not blank:
+        return 0
+    total = processing.page_count(pdf)
+    processing.keep_original(doc_id)          # zurückholbar über „Seiten bearbeiten“ (so lange wie der Papierkorb)
+    processing.write_pages(pdf, [(i, 0) for i in range(total) if i not in blank], pdf)
+    from . import history
+    with connect() as con:
+        history.add(con, doc_id, None, "blank_removed", None, len(blank), actor="system")
+    log.info("Dokument %s: %d leere Seite(n) entfernt", doc_id, len(blank))
+    return len(blank)
 
 
 def ocr_loop() -> None:
@@ -302,10 +328,14 @@ def trash_loop() -> None:
                 for r in rows:
                     con.execute("DELETE FROM documents WHERE id=?", (r["id"],))
             for r in rows:
-                processing.doc_path(r["id"]).unlink(missing_ok=True)
-                processing.thumb_path(r["id"]).unlink(missing_ok=True)
+                processing.remove_files(r["id"])
             if rows:
                 log.info("Papierkorb: %d Dokument(e) endgültig gelöscht", len(rows))
+            # Aufgehobene Fassungen vor dem Entfernen von Seiten: so lange wie der Papierkorb
+            cutoff = time.time() - days * 86400
+            for f in (config.DATA_DIR / "originals").glob("*.pdf"):
+                if f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
         except Exception:
             log.exception("Papierkorb-Lauf fehlgeschlagen")
         time.sleep(3600)

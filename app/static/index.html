@@ -207,7 +207,7 @@
       <details class="sect" id="s-cleanup-sect">
         <summary>Aufräumen</summary>
         <div class="sect-body">
-          <p class="muted small">Vorschläge, was nach den üblichen Aufbewahrungsfristen weg darf. Gelöscht wird nichts von selbst – „In den Papierkorb“ legt nur dorthin, von wo du es zurückholen kannst. Gehalt, Abrechnungen, Verträge, Versicherungen, Zeugnisse, Urkunden und Gesundheit werden nie vorgeschlagen.</p>
+          <p class="muted small">Vorschläge, was nach den Aufbewahrungsfristen weg darf. Die Vorgaben folgen deutschem Recht; eigene Fristen pro Ordner stellt ein Admin in den Einstellungen unter „Aufbewahrungsfristen“ ein. Gelöscht wird nichts von selbst – „In den Papierkorb“ legt nur dorthin, von wo du es zurückholen kannst. Gehalt, Abrechnungen, Verträge, Versicherungen, Zeugnisse, Urkunden und Gesundheit werden nie vorgeschlagen.</p>
           <div class="row"><button id="s-cleanup-run" class="btn">Vorschläge ansehen</button><span id="s-cleanup-state" class="muted small"></span></div>
           <div id="s-cleanup-list"></div>
         </div>
@@ -271,6 +271,7 @@
     <div class="spacer"></div>
     <button id="share-btn" class="btn" title="Freigabe-Link für Leute ohne Konto"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Teilen</button>
     <a id="download-btn" class="btn" download><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>PDF</a>
+    <button id="pages-btn" class="btn icon-btn" aria-label="Seiten bearbeiten" title="Seiten bearbeiten"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="12" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 7v12a2 2 0 0 0 2 2h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <button id="reprocess-btn" class="btn icon-btn" aria-label="Erneut analysieren"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button id="delete-btn" class="btn danger"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Löschen</button>
   </header>
@@ -627,7 +628,7 @@
             <label style="flex:2"><span class="k">Tags (kommagetrennt, leer = alle)</span><input id="s-pkg-tags" placeholder="Steuer, Spende"></label>
             <label style="flex:2"><span class="k">Absender (optional)</span><input id="s-pkg-sender" list="s-pkg-senders"><datalist id="s-pkg-senders"></datalist></label>
           </div>
-          <label class="toggle small"><input type="checkbox" id="s-pkg-tax"> Nur Steuerrelevantes: Handwerkerleistungen (§ 35a), Spendenquittungen und Dokumente mit „Steuer“ im Tag</label>
+          <label class="toggle small"><input type="checkbox" id="s-pkg-tax"> Nur Steuerrelevantes nach deutschem Steuerrecht: Handwerkerleistungen (§ 35a EStG), Spendenquittungen und Dokumente mit „Steuer“ im Tag</label>
           <div class="row"><button id="s-pkg-btn" class="btn">Steuer-Paket herunterladen</button></div>
         </div>
       </details>
@@ -774,7 +775,7 @@
         <summary>Aufbewahrungsfristen</summary>
         <div class="sect-body">
           <div id="s-cleanup-admin">
-            <p class="muted small">Eigene Fristen pro Ordner – gelten vor den Vorgaben. Was weg darf, zeigt „Aufräumen“ unter „Familie“.</p>
+            <p class="muted small">Eigene Fristen pro Ordner – gelten vor den Vorgaben (deutsches Recht). Was weg darf, zeigt „Aufräumen“ unter „Familie“.</p>
             <div id="s-cleanup-rules"></div>
             <div class="row">
               <input id="s-ret-tag" list="s-ret-tags" placeholder="Ordner, z. B. Handwerker"><datalist id="s-ret-tags"></datalist>
@@ -1026,6 +1027,14 @@
           <label class="toggle"><input type="checkbox" id="s-return-window"> Rücksendefrist bei Online-Käufen merken (14 Tage ab Rechnung, als Frist)</label>
           <p class="muted small">An: keine neuen Tags mehr durch die Erkennung. Aus: das LLM darf neue Tags anlegen.</p>
           <label><span class="k">OCR-Sprachen (Tesseract)</span><input id="s-ocr-langs" placeholder="deu+eng"></label>
+          <p class="muted small" id="s-ocr-hint"></p>
+          <div class="row ocr-add hidden" id="s-ocr-add-row">
+            <select id="s-ocr-add" aria-label="Weitere OCR-Sprache"><option value="">Weitere Sprache hinzufügen …</option></select>
+            <button id="s-ocr-add-btn" class="btn" disabled>Laden</button>
+          </div>
+          <div class="ocr-own hidden" id="s-ocr-own"></div>
+          <p class="muted small hidden" id="s-ocr-source">Sprachen werden nur auf Klick von GitHub geladen (offizielle Tesseract-Dateien, mit Prüfsumme).</p>
+          <label class="toggle"><input type="checkbox" id="s-blank-pages"> Leere Seiten beim Eingang entfernen (Rückseiten beim beidseitigen Scannen)</label>
           <div class="row">
             <button id="s-ai-save" class="primary">Speichern</button>
             <button id="s-retag-failed" class="btn">Fehlgeschlagene nachtaggen</button>
@@ -1077,6 +1086,19 @@
   </div>
 </dialog>
 <!-- Kündigungshelfer (app/cancel.py): Schreiben als PDF oder gleich abgelegt -->
+<dialog id="pages-dialog" class="share-dialog pages-dialog">
+  <form method="dialog" class="share-form">
+    <h3>Seiten bearbeiten</h3>
+    <p class="muted small" style="margin-top:-6px">Drehen, löschen oder zwischen zwei Seiten trennen. Getrennte Teile werden eigene Dokumente und neu erkannt – das bisherige kommt in den Papierkorb.</p>
+    <div id="pe-grid" class="pe-grid"></div>
+    <p id="pe-summary" class="muted small" style="margin:0"></p>
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" id="pe-restore" class="btn ghost hidden" style="margin-right:auto">Ursprüngliche Seiten zurückholen</button>
+      <button type="button" value="cancel" data-close class="btn ghost">Abbrechen</button>
+      <button type="button" id="pe-save" class="btn primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="cancel-dialog" class="share-dialog">
   <form method="dialog" class="share-form">
     <h3>Kündigungsschreiben</h3>

@@ -1499,6 +1499,17 @@ def test_logout_asks_first(page):
     expect(page.locator("#login-form")).to_be_visible()
 
 
+def test_logout_while_settings_load(page):
+    """Abmelden, während die Einstellungen noch laden: Die späte 401-Antwort ist kein JavaScript-Fehler."""
+    import time as _t
+    page.route("**/tags?scope=all", lambda route: (_t.sleep(0.8), route.continue_()))
+    page.click("#settings-btn")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#logout-btn")
+    expect(page.locator("#login-form")).to_be_visible()
+    page.wait_for_timeout(1500)   # die verzögerte Anfrage kommt erst nach dem Abmelden zurück (401)
+
+
 def test_money_layer_focus(page):
     """Ebene in Geld: Fokus auf „‹ Geld“, nach Esc zurück auf den Knopf, der sie geöffnet hat."""
     import datetime as _dt
@@ -1996,3 +2007,134 @@ def test_search_placeholder_fits_on_phones(page):
     assert page.evaluate("(() => { const i = document.querySelector('#search'); const c = document.createElement('canvas').getContext('2d');"
                          " c.font = getComputedStyle(i).font; return c.measureText(i.placeholder).width <= i.clientWidth - 50; })()")
     page.set_viewport_size({"width": 1280, "height": 860})
+
+
+def test_edit_pages_dialog_rotate_delete_split(page):
+    """Seiten bearbeiten (08.12.2026): drehen, löschen, trennen – der Dialog schickt die richtige Liste."""
+    import json
+    doc_id = _upload(page, "Stapel zum Teilen")
+    sent = []
+
+    def doc_ready(route):
+        resp = route.fetch()
+        data = resp.json()
+        data.update(status="done", page_count=3, can_edit=True)   # ohne OCR-Werkzeuge bliebe es sonst „Fehler“
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    def pages(route):
+        if route.request.method == "POST":
+            sent.append(json.loads(route.request.post_data))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"documents": [{"id": 1}, {"id": 2}]}))
+        else:
+            route.fulfill(status=200, content_type="image/jpeg", body=b"")
+    page.route(re.compile(rf"/documents/{doc_id}(\?|$)"), doc_ready)
+    page.route(re.compile(rf"/documents/{doc_id}/pages"), pages)
+    page.reload()
+    page.locator(".card", has_text="Stapel zum Teilen").click()
+    expect(page.locator("#m-title")).to_have_value("Stapel zum Teilen")
+    expect(page.locator("#pages-btn")).to_be_enabled()
+    page.click("#pages-btn")
+    shown(page, "#pages-dialog")
+    cards = page.locator("#pe-grid .pe-card")
+    expect(cards).to_have_count(3)
+    expect(page.locator("#pe-grid .pe-cut")).to_have_count(2)
+    expect(page.locator("#pe-summary")).to_have_text("3 Seiten bleiben")
+    expect(page.locator("#pe-restore")).to_be_hidden()   # nichts entfernt → nichts zurückzuholen
+    cards.nth(0).locator('[data-act="rot"]').click()
+    page.locator("#pe-grid .pe-card").nth(0).locator('[data-act="rot"]').click()
+    page.locator("#pe-grid .pe-card").nth(1).locator('[data-act="del"]').click()
+    page.locator("#pe-grid .pe-cut").nth(1).click()
+    expect(page.locator("#pe-grid .pe-card").nth(1)).to_have_class(re.compile(r"\bdeleted\b"))
+    expect(page.locator("#pe-summary")).to_have_text("2 Seiten bleiben · 1 gelöscht · wird zu 2 Dokumenten")
+    page.click("#pe-save")
+    expect(page.locator("#toast")).to_contain_text("In 2 Dokumente geteilt")
+    assert sent == [{"pages": [{"page": 1, "rotate": 180, "split": False}, {"page": 3, "rotate": 0, "split": True}]}]
+    shown(page, "#main")
+    page.unroute_all(behavior="ignoreErrors")
+
+
+def test_edit_pages_restore_original(page):
+    """Entfernte Seiten zurückholen (08.12.2026): Knopf nur mit gesichertem Original, fragt vorher nach."""
+    import json
+    doc_id = _upload(page, "Brief mit entfernter Seite")
+    sent = []
+
+    def doc_ready(route):
+        resp = route.fetch()
+        data = resp.json()
+        data.update(status="done", page_count=2, can_edit=True, pages_restorable=True)
+        route.fulfill(response=resp, body=json.dumps(data))
+
+    def pages(route):
+        if route.request.method == "POST":
+            sent.append(route.request.url)
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"id": doc_id}))
+        else:
+            route.fulfill(status=200, content_type="image/jpeg", body=b"")
+    page.route(re.compile(rf"/documents/{doc_id}(\?|$)"), doc_ready)
+    page.route(re.compile(rf"/documents/{doc_id}/pages"), pages)
+    page.reload()
+    page.locator(".card", has_text="Brief mit entfernter Seite").click()
+    expect(page.locator("#m-title")).to_have_value("Brief mit entfernter Seite")
+    page.click("#pages-btn")
+    shown(page, "#pages-dialog")
+    expect(page.locator("#pe-restore")).to_be_visible()
+    page.once("dialog", lambda d: d.dismiss())     # Abbrechen → nichts passiert
+    page.click("#pe-restore")
+    expect(page.locator("#pages-dialog")).to_be_visible()
+    assert sent == []
+    page.once("dialog", lambda d: d.accept())
+    page.click("#pe-restore")
+    expect(page.locator("#toast")).to_contain_text("Seiten zurückgeholt")
+    assert len(sent) == 1 and sent[0].endswith(f"/documents/{doc_id}/pages/restore")
+    expect(page.locator("#pages-dialog")).to_be_hidden()
+    page.unroute_all(behavior="ignoreErrors")
+
+
+def test_blank_pages_setting_toggle(page):
+    page.click("#settings-btn")
+    expect(page.locator("#s-blank-pages")).to_be_attached()
+
+
+def test_ocr_language_download(page):
+    """OCR-Sprachen nachladen (08.12.2026): Auswahl mit Namen, Laden schaltet ein, Nachgeladene lassen sich entfernen."""
+    import json
+    calls = []
+
+    def state(own):
+        langs = [{"code": c, "size": 4_800_000, "installed": c in ("deu", "eng") or c in own, "removable": c in own}
+                 for c in ("deu", "eng", "pol", "frk", "chi_sim_vert")]
+        return {"languages": langs, "ocr_langs": "+".join(["deu", "eng", *own]), "ocr_installed": ["deu", "eng", *own],
+                "can_download": True, "source": "x"}
+
+    def handler(route):
+        req = route.request
+        calls.append((req.method, req.url.rsplit("/", 1)[-1]))
+        own = ["pol"] if req.method == "POST" else []
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state(own)))
+    page.route(re.compile(r"/settings/ocr-languages(/\w+)?$"), handler)
+    page.click("#settings-btn")
+    page.wait_for_selector("#settings[data-loaded]", state="attached")
+    page.locator("#settings summary", has_text="KI-Erkennung").first.click()
+    expect(page.locator("#s-ocr-add-row")).to_be_visible()
+    opts = page.locator("#s-ocr-add option")
+    expect(opts).to_have_count(4)          # Platzhalter + 3 fehlende, eingebaute nicht
+    texts = opts.all_inner_texts()
+    assert any(t.startswith("Polnisch – pol") for t in texts), texts
+    assert any(t.startswith("Deutsch (Fraktur) – frk") for t in texts), texts
+    assert any(t.startswith("Chinesisch (vereinfacht, senkrecht) – chi_sim_vert") for t in texts), texts
+    expect(page.locator("#s-ocr-add-btn")).to_be_disabled()
+    page.select_option("#s-ocr-add", "pol")
+    page.click("#s-ocr-add-btn")
+    expect(page.locator("#toast")).to_contain_text("Polnisch geladen und eingeschaltet")
+    expect(page.locator("#s-ocr-langs")).to_have_value("deu+eng+pol")
+    chip = page.locator("#s-ocr-own .chip")
+    expect(chip).to_have_count(1)
+    expect(chip).to_contain_text("Polnisch – pol")
+    expect(opts).to_have_count(3)
+    chip.click()
+    expect(page.locator("#toast")).to_contain_text("Polnisch entfernt")
+    expect(page.locator("#s-ocr-own")).to_be_hidden()
+    expect(page.locator("#s-ocr-langs")).to_have_value("deu+eng")
+    assert ("POST", "pol") in calls and ("DELETE", "pol") in calls
+    page.unroute_all(behavior="ignoreErrors")

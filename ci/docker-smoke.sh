@@ -11,7 +11,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 IMAGE=${PAPIGATOR_IMAGE:-papigator-server:local}
-WORK=$(mktemp -d)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/papigator-check.XXXXXX")  # honours TMPDIR on macOS too (Colima only shares $HOME)
 PORT=${SMOKE_PORT:-18000}
 SHARE_PORT=${SMOKE_SHARE_PORT:-18001}
 B="http://127.0.0.1:$PORT"
@@ -26,7 +26,9 @@ PAPIGATOR_PORT=$PORT
 PAPIGATOR_SHARE_PORT=$SHARE_PORT
 EOF
 TOKEN=$(sed -n 's/^PAPIGATOR_TOKEN=//p' "$WORK/.env")
-compose() { docker compose --project-directory "$WORK" -f "$WORK/docker-compose.yml" -p papigator-smoke "$@"; }
+# "docker compose" (plugin) or the standalone docker-compose v2 (e.g. Homebrew on a Mac with Colima)
+if docker compose version >/dev/null 2>&1; then DC=(docker compose); else DC=(docker-compose); fi
+compose() { "${DC[@]}" --project-directory "$WORK" -f "$WORK/docker-compose.yml" -p papigator-smoke "$@"; }
 
 cleanup() {
   status=$?
