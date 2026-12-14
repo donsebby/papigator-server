@@ -5,7 +5,8 @@ from app import clientip, config
 
 
 def _req(peer, **headers):
-    return SimpleNamespace(client=SimpleNamespace(host=peer), headers={k.replace("_", "-"): v for k, v in headers.items()})
+    from starlette.datastructures import Headers   # echte Kopfzeilen (getlist für mehrere X-Forwarded-For-Zeilen)
+    return SimpleNamespace(client=SimpleNamespace(host=peer), headers=Headers({k.replace("_", "-"): v for k, v in headers.items()}))
 
 
 def test_direct_client_cannot_fake_its_ip(monkeypatch):

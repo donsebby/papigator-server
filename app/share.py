@@ -34,6 +34,7 @@ from pydantic import BaseModel
 from . import auth, config, folders, processing, security
 from .auth import User, current_user
 from .db import connect, get_setting
+from .inbox import temp_path as _temp_path  # noqa: E402  mkstemp ohne offenen Deskriptor
 
 router = APIRouter()   # Verwaltung, nur angemeldet
 public = APIRouter()   # öffentlich: alles unter /s/ – läuft auch allein als share_app auf eigenem Port
@@ -280,7 +281,7 @@ def _unlocked(con, row, request: Request, token: str) -> bool:
     if not row["password_hash"]:
         return True
     got = request.cookies.get(_cookie_name(row["id"])) or ""
-    return hmac.compare_digest(got, _cookie_value(con, token))
+    return hmac.compare_digest(got.encode(), _cookie_value(con, token).encode())
 
 
 def _doc_of(con, row, request: Request, doc_id: int, token: str):
@@ -556,7 +557,7 @@ def _image_upload_to_pdf(path: Path) -> Path | None:
             if w * h > UPLOAD_MAX_PIXELS:
                 return None
             rgb = im.convert("RGB")
-    out = Path(tempfile.mkstemp(suffix=".pdf")[1])
+    out = _temp_path(".pdf")
     rgb.save(out, "PDF", resolution=300)
     return out
 

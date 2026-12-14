@@ -11,7 +11,7 @@ Inhalte stehen nur hier. Für einen neuen Stand oben in RELEASES eine Ausgabe er
 import re
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 
 from . import config
 from .auth import User, current_user
@@ -39,49 +39,78 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    # Nur Web: die App-Karten (Suche im PDF, Code bei der Anmeldung) kommen in eine eigene Ausgabe, sobald App 1.0.4
+    # im Store ist – sonst sähen Nutzer der Store-App 1.0.3 Funktionen, die ihre App noch nicht hat
+    {"id": "2026-12-14", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        {"anim": "separator", "only": "web", "de": ("Stapel auf einmal scannen", "Trennblatt ausdrucken (Einstellungen → "
+                                               "Scanner-Eingang), zwischen die Briefe legen, alles in einem Rutsch scannen – "
+                                               "Papigator teilt den Scan in einzelne Dokumente."),
+         "en": ("Scan a whole stack", "Print a separator sheet (Settings → Scanner inbox), put it between the letters and "
+                "scan everything at once – Papigator splits the scan into separate documents.")},
+        {"anim": "twofactor", "only": "web", "de": ("Zwei-Faktor-Anmeldung", "Auf Wunsch fragt die Anmeldung zusätzlich nach "
+                                                  "einem Code aus deiner Authentifizierungs-App – Einstellungen → Konto & Geräte."),
+         "en": ("Two-factor sign-in", "If you like, signing in also asks for a code from your authenticator app – "
+                "Settings → Account & devices.")},
+        {"anim": "pdflock", "only": "web", "de": ("PDFs mit Passwort", "Lohnabrechnung mit Passwort? Hinterlege es einmal unter "
+                                                "Einstellungen → PDF-Passwörter – Papigator öffnet solche PDFs dann selbst."),
+         "en": ("PDFs with a password", "Payslip with a password? Save it once under Settings → PDF passwords – Papigator "
+                "then opens such PDFs by itself.")},
+        {"anim": "photo", "only": "web", "de": ("iPhone-Fotos und mehr in Notizen", "HEIC-Fotos vom iPhone lassen sich "
+                                               "direkt hochladen. Notizen können **fett**, *kursiv*, Links und Listen."),
+         "en": ("iPhone photos and richer notes", "HEIC photos from the iPhone upload directly. Notes can do **bold**, "
+                "*italic*, links and lists.")},
+    ]},
+    # App 1.0.3 seit 13.12.2026 im Store: eigene Ausgabe, damit auch Konten, die „2026-12-08“ im Web schon gesehen
+    # haben, die Karte in der App bekommen (gesehen wird pro Konto). Web bekommt hier keine Karte und zeigt nichts.
+    {"id": "2026-12-13", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        {"anim": "pages", "only": "ios", "de": ("Seiten bearbeiten", "Seiten drehen, einzelne löschen oder einen Stapel "
+                                               "Briefe in mehrere Dokumente teilen – im Dokument unter „Mehr“."),
+         "en": ("Edit pages", "Rotate pages, delete single ones or split a stack of letters into several documents – "
+                "under “More” in a document.")},
+    ]},
     {"id": "2026-12-08", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
-        # Nur Web, bis App 1.0.3 mit „Seiten bearbeiten“ im App Store ist (Entscheidung 29.11.2026) – dann eine iOS-Karte
-        {"anim": "scan", "only": "web", "de": ("Seiten bearbeiten", "Seiten drehen, einzelne löschen oder einen Stapel Briefe in mehrere "
+        # Nur Web (Entscheidung 29.11.2026); die App-Karte steht in „2026-12-13“
+        {"anim": "pages", "only": "web", "de": ("Seiten bearbeiten", "Seiten drehen, einzelne löschen oder einen Stapel Briefe in mehrere "
                                 "Dokumente teilen – im Dokument unter „Seiten bearbeiten“."),
          "en": ("Edit pages", "Rotate pages, delete single ones or split a stack of letters into several documents – "
                 "“Edit pages” in a document.")},
-        {"anim": "scan", "only": "web", "de": ("Leere Rückseiten weg", "Wer beidseitig scannt: Admins schalten in den "
+        {"anim": "blank", "only": "web", "de": ("Leere Rückseiten weg", "Wer beidseitig scannt: Admins schalten in den "
                                                "Einstellungen ein, dass leere Seiten beim Eingang verschwinden."),
          "en": ("No more blank backs", "Scanning both sides? Admins can turn on in Settings that blank pages are removed "
                 "on arrival.")},
-        {"anim": "search", "only": "web", "de": ("Texterkennung in jeder Sprache", "Polnisch, Türkisch, alte Fraktur … "
+        {"anim": "ocrlang", "only": "web", "de": ("Texterkennung in jeder Sprache", "Polnisch, Türkisch, alte Fraktur … "
                                                  "Admins laden in den Einstellungen jede der rund 120 Sprachen mit einem Klick nach."),
          "en": ("Text recognition in any language", "Polish, Turkish, old German Fraktur … Admins add any of about 120 "
                 "languages in Settings with one click.")},
     ]},
     {"id": "2026-12-04", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
-        {"anim": "money", "only": "web", "de": ("Steuer-Paket mit einem Klick", "Auf der Karte „Steuerjahr“ unter „Heute“ lädt "
+        {"anim": "taxpack", "only": "web", "de": ("Steuer-Paket mit einem Klick", "Auf der Karte „Steuerjahr“ unter „Heute“ lädt "
                                                 "„Steuer-Paket“ alle steuerrelevanten Belege des Jahres: Handwerker, Spenden und "
                                                 "alles mit „Steuer“ im Tag."),
          "en": ("Tax package in one click", "On the “Tax year” card under “Today”, “Tax package” downloads every "
                 "tax-relevant receipt of the year: tradesmen, donations and anything with “Steuer” in a tag.")},
     ]},
     {"id": "2026-11-30", "label": {"de": "November 2026", "en": "November 2026"}, "cards": [
-        {"anim": "search", "de": ("Frag dieses Dokument", "Der Funkel-Knopf im Dokument fragt die KI – sie antwortet nur "
+        {"anim": "askdoc", "de": ("Frag dieses Dokument", "Der Funkel-Knopf im Dokument fragt die KI – sie antwortet nur "
                                   "aus diesem einen Dokument."),
          "en": ("Ask this document", "The sparkle button in a document asks the AI – it answers from that one document "
                 "only.")},
-        {"anim": "notes", "de": ("Verlauf am Dokument", "Wer hat wann Titel, Betrag, Frist oder Tags geändert? Der Verlauf "
+        {"anim": "history", "de": ("Verlauf am Dokument", "Wer hat wann Titel, Betrag, Frist oder Tags geändert? Der Verlauf "
                                  "am Dokument zeigt es."),
          "en": ("Document history", "Who changed the title, amount, deadline or tags, and when? The document's history "
                 "shows it.")},
-        {"anim": "connect", "only": "web", "de": ("Anmelden mit deinem Anmelde-Dienst", "Admins verbinden Pocket ID, "
+        {"anim": "sso", "only": "web", "de": ("Anmelden mit deinem Anmelde-Dienst", "Admins verbinden Pocket ID, "
                                                   "Authentik & Co. in den Einstellungen; jedes Konto verknüpft sich dort einmal."),
          "en": ("Sign in with your identity provider", "Admins connect Pocket ID, Authentik and the like in Settings; "
                 "each account links itself there once.")},
     ]},
     {"id": "2026-11-28", "label": {"de": "November 2026", "en": "November 2026"}, "cards": [
-        {"anim": "due", "de": ("Heute nach deinem Geschmack", "Neue Karten auf „Heute“: Kündigen möglich, Steuerjahr, vor einem "
+        {"anim": "today", "de": ("Heute nach deinem Geschmack", "Neue Karten auf „Heute“: Kündigen möglich, Steuerjahr, vor einem "
                                "Jahr, zuletzt angesehen und deine Woche. Was du nicht brauchst, blendest du unter „Heute "
                                "anpassen“ aus."),
          "en": ("Today, your way", "New cards on “Today”: time to cancel, tax year, a year ago, recently viewed and your week. "
                 "Hide what you don't need under “Customize Today”.")},
-        {"anim": "search", "only": "web", "de": ("Ziehen und ablegen", "In der Ordner-Ansicht ziehst du ein Dokument einfach "
+        {"anim": "drag", "only": "web", "de": ("Ziehen und ablegen", "In der Ordner-Ansicht ziehst du ein Dokument einfach "
                                                  "auf einen anderen Ordner."),
          "en": ("Drag and drop", "In the folder view, simply drag a document onto another folder.")},
     ]},
@@ -108,21 +137,21 @@ RELEASES = [
                                                   "Papigator von allein – oder den QR-Code „App verbinden“ aus dem Web scannen."),
          "en": ("Your server finds itself", "On your home network, sign-in shows your Papigator on its own – or scan the "
                 "“Connect app” QR code from the web.")},
-        {"anim": "connect", "only": "web", "de": ("App verbinden", "Unter Einstellungen zeigt „App verbinden“ einen QR-Code. "
+        {"anim": "qrconnect", "only": "web", "de": ("App verbinden", "Unter Einstellungen zeigt „App verbinden“ einen QR-Code. "
                                                   "Mit dem iPhone scannen – Adresse und Name sind schon eingetragen."),
          "en": ("Connect the app", "In Settings, “Connect app” shows a QR code. Scan it with your iPhone – address and "
                 "name are filled in.")},
         {"anim": "ai", "only": "ios", "de": ("Sehen, was die KI tut", "„Heute“ zeigt, wie viele Dokumente die KI gerade "
                                              "liest und ergänzt."),
          "en": ("See what the AI is doing", "“Today” shows how many documents the AI is reading and filling in.")},
-        {"anim": "scan", "only": "web", "de": ("Fotos statt Scanner", "Lade Fotos von Briefen hoch – mehrere Seiten werden "
+        {"anim": "photo", "only": "web", "de": ("Fotos statt Scanner", "Lade Fotos von Briefen hoch – mehrere Seiten werden "
                                                "ein PDF."),
          "en": ("Photos instead of a scanner", "Upload photos of letters – several pages become one PDF.")},
         {"anim": "import", "only": "web", "de": ("Umzug von Paperless", "Bring deinen Paperless-Export mit: Titel, Tags, "
                                                  "Absender und Text kommen mit (Einstellungen, nur Admins)."),
          "en": ("Moving from Paperless", "Bring your Paperless export: titles, tags, correspondents and text come along "
                 "(Settings, admins only).")},
-        {"anim": "warranty", "de": ("Checkliste für die Notfallmappe", "Die Notfallmappe zeigt, was hineingehört, was schon "
+        {"anim": "checklist", "de": ("Checkliste für die Notfallmappe", "Die Notfallmappe zeigt, was hineingehört, was schon "
                                     "drin ist – und schlägt passende Dokumente aus deiner Ablage vor."),
          "en": ("Checklist for the emergency folder", "The emergency folder shows what belongs in it, what is already "
                 "there – and suggests matching documents from your files.")},
@@ -162,14 +191,35 @@ RELEASES = [
 ]
 LATEST = RELEASES[0]["id"]
 
+# Bilder, die die iPhone-App erst ab einem Build kennt, mit Ersatz für ältere Apps (sonst zeigen die nur den Alligator).
+# Ab Build 72 (14.12.2026) kennt die App die neuen Bilder. Ältere Apps erkennt der Server an der Kennung, die iOS von
+# selbst mitschickt: „Papigator/<Build> CFNetwork/… Darwin/…“. Neue Bilder für die App hier eintragen.
+IOS_ANIM_SINCE = {
+    "separator": (72, "scan"), "twofactor": (72, "connect"), "pdflock": (72, "notes"), "photo": (72, "scan"),
+    "pages": (72, "scan"), "askdoc": (72, "search"), "history": (72, "notes"), "today": (72, "due"),
+    "checklist": (72, "warranty"),
+}
 
-def _cards(items, client: str, lang: str) -> list[dict]:
+
+def ios_build(user_agent: Optional[str]) -> Optional[int]:
+    m = re.match(r"Papigator/(\d+)\b", user_agent or "")
+    return int(m.group(1)) if m else None
+
+
+def _anim(anim: str, client: str, build: Optional[int]) -> str:
+    since = IOS_ANIM_SINCE.get(anim)
+    if client == "ios" and since and build is not None and build < since[0]:
+        return since[1]
+    return anim
+
+
+def _cards(items, client: str, lang: str, build: Optional[int] = None) -> list[dict]:
     out = []
     for c in items:
         if c.get("only") and c["only"] != client:
             continue
         title, text = c.get(lang) or c["de"]
-        out.append({"anim": c["anim"], "title": title, "text": text})
+        out.append({"anim": _anim(c["anim"], client, build), "title": title, "text": text})
     return out
 
 
@@ -184,11 +234,13 @@ def _seen(con, uid: int) -> Optional[str]:
 
 
 @router.get("/whatsnew")
-def whatsnew(client: str = "web", lang: str = "de", show: Optional[str] = None, user: User = Depends(current_user)):
+def whatsnew(client: str = "web", lang: str = "de", show: Optional[str] = None,
+             user_agent: Optional[str] = Header(None), user: User = Depends(current_user)):
     """Was der Client jetzt zeigen soll: mode "tour" | "news" | null (nichts). show=tour|news zeigt es auf Wunsch
     (Einstellungen → „Was ist neu“), auch wenn es schon gesehen wurde."""
     client = "ios" if client == "ios" else "web"
     lang = "en" if lang.lower().startswith("en") else "de"
+    build = ios_build(user_agent) if client == "ios" else None
     if user.id == 0:
         return {"mode": None, "cards": [], "release": LATEST, "label": None}
     with connect() as con:
@@ -197,11 +249,15 @@ def whatsnew(client: str = "web", lang: str = "de", show: Optional[str] = None, 
     if config.DEMO and mode == "news" and show != "news":
         mode = None
     if mode == "tour":
-        return {"mode": "tour", "cards": _cards(TOUR, client, lang), "release": LATEST, "label": None}
+        return {"mode": "tour", "cards": _cards(TOUR, client, lang, build), "release": LATEST, "label": None}
     if mode == "news":
-        # auf Wunsch nur die neueste Ausgabe, sonst alles seit der zuletzt gesehenen
-        rel = RELEASES[:1] if show == "news" else ([r for r in RELEASES if _key(r["id"]) > _key(seen)] or RELEASES[:1])
-        cards = [c for r in rel for c in _cards(r["cards"], client, lang)][:8]
+        # auf Wunsch die neueste Ausgabe mit Karten für diesen Client (eine reine App-Ausgabe ließe das Web sonst leer),
+        # sonst alles seit der zuletzt gesehenen
+        if show == "news":
+            rel = next(([r] for r in RELEASES if _cards(r["cards"], client, lang)), RELEASES[:1])
+        else:
+            rel = [r for r in RELEASES if _key(r["id"]) > _key(seen)] or RELEASES[:1]
+        cards = [c for r in rel for c in _cards(r["cards"], client, lang, build)][:8]
         return {"mode": "news", "cards": cards, "release": LATEST, "label": rel[0]["label"][lang]}
     return {"mode": None, "cards": [], "release": LATEST, "label": None}
 

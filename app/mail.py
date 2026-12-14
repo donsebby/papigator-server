@@ -9,7 +9,6 @@ import email
 import imaplib
 import ssl
 import logging
-import tempfile
 import textwrap
 import threading
 import time
@@ -20,6 +19,7 @@ from pathlib import Path
 
 from .db import connect, get_setting, set_setting
 from .inbox import IMAGE_EXT, _image_to_pdf
+from .inbox import temp_path as _temp_path  # noqa: E402  mkstemp ohne offenen Deskriptor
 
 log = logging.getLogger("papigator.mail")
 _lock = threading.Lock()
@@ -164,11 +164,48 @@ def _body_text(msg: Message) -> str:
             html += (part.get_payload(decode=True) or b"").decode(part.get_content_charset() or "utf-8", errors="replace")
     if plain.strip():
         return plain
+    return html_to_text(html)
+
+
+# Fremde HTML-Mails (14.12.2026): früher reguläre Ausdrücke wie `<(script|style).*?</\1>` – mit vielen offenen
+# `<script>` quadratisch, und Pythons re hält dabei den ganzen Server an (80 KB ≈ 2 s, MB ≈ Stunden). Jetzt ein
+# Durchlauf mit find(), linear, und vorher gekürzt.
+MAX_HTML_CHARS = 2_000_000
+_BREAK_TAGS = {"br", "/p", "/div", "/tr", "/li", "/h1", "/h2", "/h3", "/h4", "/h5", "/h6"}
+
+
+def html_to_text(html: str) -> str:
     import re
-    html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
-    html = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>|</h\d>", "\n", html)
-    text = re.sub(r"<[^>]+>", " ", html)
-    text = re.sub(r"[ \t]+", " ", text)
+    html = html[:MAX_HTML_CHARS]
+    low = html.lower()
+    out: list[str] = []
+    i, n = 0, len(html)
+    while i < n:
+        lt = html.find("<", i)
+        if lt < 0:
+            out.append(html[i:])
+            break
+        out.append(html[i:lt])
+        gt = html.find(">", lt + 1)
+        if gt < 0:
+            break                                   # offener Tag bis zum Ende: Rest ist Markup
+        j = lt + 1
+        closing = j < gt and html[j] == "/"
+        k = j + 1 if closing else j
+        while k < gt and (low[k].isalnum()):
+            k += 1
+        name = low[j + 1 if closing else j:k]
+        if not closing and name in ("script", "style"):
+            end = low.find("</" + name, gt)
+            end_gt = html.find(">", end) if end >= 0 else -1
+            if end_gt < 0:
+                break                               # nie geschlossen: Rest ist Skript/Stil
+            out.append(" ")
+            i = end_gt + 1
+            continue
+        out.append("\n" if (("/" + name) if closing else name) in _BREAK_TAGS else " ")
+        i = gt + 1
+    text = re.sub(r"[ \t]+", " ", "".join(out))
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 
@@ -200,7 +237,7 @@ def text_to_pdf(title: str, meta: list[str], body: str) -> Path:
             img = Image.new("L", (W, H), "white"); draw = ImageDraw.Draw(img); pages.append(img); y = M
         draw.text((M, y), text, fill="black", font=bold if is_title else font)
         y += 48 if is_title else 34
-    out = Path(tempfile.mkstemp(suffix=".pdf")[1])
+    out = _temp_path(".pdf")
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=150)
     return out
 
@@ -209,7 +246,7 @@ def _import_bytes(data: bytes, name: str, owner_id: int, title: str | None, text
     from fastapi import HTTPException
     from .main import import_pdf
     suffix = Path(name).suffix.lower() or ".pdf"
-    tmp = Path(tempfile.mkstemp(suffix=suffix)[1])
+    tmp = _temp_path(suffix)
     tmp.write_bytes(data)
     pdf = tmp
     try:

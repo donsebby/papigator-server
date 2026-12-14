@@ -109,3 +109,16 @@ def test_encrypted_pdf_is_rejected_with_reason(admin):
     buf = io.BytesIO(); w.write(buf)
     assert admin.post("/documents", files={"file": ("kontoauszug.pdf", buf.getvalue(), "application/pdf")}).status_code == 201
     assert admin.post("/documents", files={"file": ("x.pdf", b"%PDF-1.4 nix", "application/pdf")}).status_code == 422
+
+
+def test_html_mail_to_text_is_linear_and_keeps_text():
+    """Fremde HTML-Mails (14.12.2026): Text bleibt, Skripte/Stile fliegen raus – und bösartiges HTML (viele offene
+    Tags) braucht nicht quadratisch lange. Früher hielt eine 80-KB-Mail den Server zwei Sekunden an, MB-Mails Stunden."""
+    import time
+    from app.mail import html_to_text
+    assert html_to_text("<p>Hallo <b>Welt</b></p><script>var a='<p>x</p>';</script><STYLE>p{}</STYLE>"
+                        "Zeile<br/>Zwei</li>Drei <span") == "Hallo Welt\nZeile\nZwei\nDrei"
+    t = time.time()
+    for evil in ("<script>" * 200_000, "<" * 1_500_000, "<style" * 200_000, "<a " * 500_000, "<script>x</script>" * 80_000):
+        html_to_text(evil)
+    assert time.time() - t < 2

@@ -19,11 +19,29 @@ from . import config
 from .db import connect
 
 log = logging.getLogger("papigator.inbox")
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif"}
+_heif_ready = False
+
+
+def _heif() -> None:
+    """HEIC/HEIF (iPhone-Fotos, 14.12.2026) über pillow-heif lesbar machen – einmal, und nur, wenn es installiert ist."""
+    global _heif_ready
+    if _heif_ready:
+        return
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        log.warning("pillow-heif fehlt – HEIC-Fotos lassen sich nicht lesen")
+    _heif_ready = True
 
 
 def _users(con) -> dict[str, int]:
-    return {r["username"].lower(): r["id"] for r in con.execute("SELECT id, username FROM users")}
+    """Ordnername → Konto. Bei gleichem Ordnernamen gewinnt das ältere Konto (nie ein später angelegtes)."""
+    out: dict[str, int] = {}
+    for r in con.execute("SELECT id, username FROM users ORDER BY id"):
+        out.setdefault(r["username"].lower(), r["id"])
+    return out
 
 
 def _fallback_owner(con) -> int | None:
@@ -64,9 +82,10 @@ class TooManyPixels(ValueError):
 
 
 def images_to_pdf(srcs: list[Path], max_pixels: int | None = None) -> Path:
-    """Bilder (JPEG, PNG, TIFF – auch mehrseitig) als eine PDF, eine Seite je Bild bzw. TIFF-Seite. Die Größe kommt
+    """Bilder (JPEG, PNG, TIFF – auch mehrseitig –, HEIC) als eine PDF, eine Seite je Bild bzw. TIFF-Seite. Die Größe kommt
     vorher aus den Dateiköpfen; zu viele Pixel zusammen: TooManyPixels, bevor irgendetwas entpackt wird."""
     from PIL import Image
+    _heif()
     total, frames_n = 0, 0
     limit = max_pixels or MAX_TOTAL_PIXELS
     for src in srcs:
@@ -162,8 +181,12 @@ def loop() -> None:
                 users = _users(con)
                 fallback = _fallback_owner(con)
             # Pro Nutzer einen Ordner anlegen, damit der Scanner ein Ziel hat
-            for name in users:
-                (config.INBOX_DIR / name).mkdir(exist_ok=True)
+            for name in list(users):
+                try:
+                    (config.INBOX_DIR / name).mkdir(exist_ok=True)
+                except (OSError, ValueError):   # ein seltsamer Name darf den Eingang der anderen nicht anhalten
+                    log.warning("Inbox: Ordner für ein Konto lässt sich nicht anlegen")
+                    users.pop(name)
             current: dict[Path, int] = {}
             scan_dirs = [(config.INBOX_DIR / n, uid, True) for n, uid in users.items()]
             if fallback:

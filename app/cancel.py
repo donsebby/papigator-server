@@ -8,7 +8,6 @@ die eigene). Das PDF entsteht ohne zusätzliche Bibliothek: Helvetica (in jedem 
 import datetime as dt
 import json
 import re
-import tempfile
 import textwrap
 from pathlib import Path
 from typing import Optional
@@ -20,6 +19,7 @@ from pydantic import BaseModel, Field
 from . import auth, config
 from .auth import User, current_user
 from .db import connect
+from .inbox import temp_path as _temp_path  # noqa: E402  mkstemp ohne offenen Deskriptor
 
 router = APIRouter()
 
@@ -178,7 +178,7 @@ def cancel_letter(body: LetterIn, user: User = Depends(current_user)):
         return Response(pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     from .main import import_pdf
-    tmp = Path(tempfile.mkstemp(suffix=".pdf")[1])
+    tmp = _temp_path(".pdf")
     tmp.write_bytes(pdf)
     text = "\n".join([*parts["from"], *parts["to"], parts["date"], parts["subject"], *parts["refs"], *parts["body"]])
     title = f"Kündigung {body.to_name.strip()}"[:120]

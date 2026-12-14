@@ -17,6 +17,9 @@ Programme oder Bibliotheken genutzt; die jeweiligen Lizenztexte liegen den Paket
 | pngquant | Bilder in OCR-PDFs verkleinern | GPL 3.0 / BSD-ähnlich | https://pngquant.org |
 | pypdf | PDFs lesen, zusammenführen, Seiten zählen | BSD 3-Clause | https://github.com/py-pdf/pypdf |
 | Pillow | Bildverarbeitung | MIT-CMU | https://python-pillow.org |
+| pikepdf | PDFs mit hinterlegtem Passwort öffnen (PDF-Passwörter) | MPL 2.0 | https://github.com/pikepdf/pikepdf |
+| pillow-heif (mit libheif, libde265, x265) | iPhone-Fotos im HEIC-Format lesen | Quelltext BSD 3-Clause; die fertigen Pakete GPL 2.0 (libheif/libde265 LGPL 3.0, x265 GPL 2.0 – mit der AGPL des Servers vereinbar) | https://github.com/bigcat88/pillow_heif |
+| zxing-cpp | QR-Codes erzeugen und lesen (Trennblatt, Zwei-Faktor-Anmeldung) | Apache 2.0 | https://github.com/zxing-cpp/zxing-cpp |
 
 ## Server
 

@@ -41,6 +41,22 @@ def test_news_includes_everything_since_last_seen(admin, monkeypatch):
     assert w["mode"] == "news" and [c["anim"] for c in w["cards"]] == ["x"]
 
 
+def test_edit_pages_card_reaches_app_after_web_release(admin):
+    """Wer die Web-Ausgabe 2026-12-08 schon gesehen hat, bekommt „Seiten bearbeiten“ noch in der App – im Web nur Neueres."""
+    from app.db import connect
+    admin.post("/whatsnew/seen")
+    with connect() as con:
+        con.execute("UPDATE whatsnew_seen SET seen='2026-12-08'")
+    ios = admin.get("/whatsnew?client=ios").json()
+    assert ios["mode"] == "news" and [c["title"] for c in ios["cards"]] == ["Seiten bearbeiten"]
+    # Web: nur die neue Web-Ausgabe 2026-12-14 (Trennblatt usw.), die App-Karte nicht
+    web = [c["title"] for c in admin.get("/whatsnew?client=web").json()["cards"]]
+    assert "Seiten bearbeiten" not in web and web[0] == "Stapel auf einmal scannen"
+    # „Was ist neu?“ auf Wunsch: im Web die neueste Ausgabe mit Web-Karten, in der App die App-Karte
+    assert admin.get("/whatsnew?client=web&show=news").json()["cards"]
+    assert admin.get("/whatsnew?client=ios&show=news").json()["cards"][0]["title"] == "Seiten bearbeiten"
+
+
 def test_demo_only_tour(admin, monkeypatch):
     from app import config
     from app.db import connect
@@ -50,3 +66,41 @@ def test_demo_only_tour(admin, monkeypatch):
     with connect() as con:
         con.execute("UPDATE whatsnew_seen SET seen='0'")
     assert admin.get("/whatsnew").json()["mode"] is None
+
+
+def test_every_card_has_its_animation():
+    """Jede Karte nutzt ein Bild, das ihr Client kennt (14.12.2026) – sonst zeigt er nur den Alligator.
+    Web: Schlüssel in WN_ILL (app.js). App: `case "…"` in WhatsNewView.swift (nur im privaten Repo vorhanden)."""
+    import re
+    from pathlib import Path
+    from app import whatsnew
+    js = (Path(__file__).parent.parent / "app/static/app.js").read_text()
+    block = js[js.index("const WN_ILL = {"):js.index("let wn = null")]
+    web = set(re.findall(r"^  (\w+): \(\) =>", block, re.M))
+    swift = Path(__file__).parent.parent.parent / "apps/ios/Papigator/Views/WhatsNewView.swift"
+    ios = set(re.findall(r'case "(\w+)":', swift.read_text())) if swift.exists() else None
+    cards = [c for r in whatsnew.RELEASES for c in r["cards"]] + whatsnew.TOUR
+    for c in cards:
+        if c.get("only") != "ios":
+            assert c["anim"] in web, f"Web kennt „{c['anim']}“ nicht ({c['de'][0]})"
+        if c.get("only") != "web" and ios is not None:
+            assert c["anim"] in ios, f"App kennt „{c['anim']}“ nicht ({c['de'][0]})"
+
+
+def test_older_apps_get_pictures_they_know(admin):
+    """Ältere iPhone-Apps (Kennung „Papigator/<Build> CFNetwork/…“) bekommen für neue Bilder ein bekanntes Ersatzbild;
+    neue Apps, das Web und Clients ohne erkennbaren Build das neue Bild."""
+    def anims(ua, client="ios"):
+        r = admin.get(f"/whatsnew?client={client}&show=news", headers={"User-Agent": ua} if ua else {})
+        return [c["anim"] for c in r.json()["cards"]]
+    assert anims("Papigator/70 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["scan"]      # App 1.0.3
+    assert anims("Papigator/71 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["scan"]
+    assert anims("Papigator/72 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["pages"]
+    assert anims("Papigator/120 CFNetwork/1 Darwin/1") == ["pages"]
+    assert anims(None) == ["pages"]
+    # das Web bleibt unberührt, auch mit fremder Kennung
+    assert anims("Papigator/70 CFNetwork/1 Darwin/1", client="web")[0] == "separator"
+    # jeder Ersatz ist ein Bild, das es schon vorher gab
+    old = {"scan", "search", "due", "money", "family", "calendar", "notes", "cancel", "warranty", "avatars", "appicon",
+           "kinds", "pay", "connect", "ai", "lang", "mail"}
+    assert all(fb in old for _, fb in whatsnew.IOS_ANIM_SINCE.values())

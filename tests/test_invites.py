@@ -132,7 +132,7 @@ def test_validation_on_create(admin, sam):
 
 
 def test_bootstrap_cannot_invite(client):
-    r = client.post("/invites", json={"display_name": "Kim"}, headers={"Authorization": "Bearer boot-token"})
+    r = client.post("/invites", json={"display_name": "Kim"}, headers={"Authorization": "Bearer boot-token-for-tests"})
     assert r.status_code == 400
 
 

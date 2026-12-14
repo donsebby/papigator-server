@@ -923,6 +923,8 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 #m-notes-box { display: flex; flex-direction: column; gap: 6px; }
 #m-notes .note { padding: 8px 10px; border-radius: 12px; background: var(--chip); margin-bottom: 6px; }
 #m-notes .note p { margin: 0 0 3px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; }
+#m-notes .note code { font-size: 12.5px; padding: 0 3px; border-radius: 4px; background: var(--bg); }
+#m-notes .note a { color: var(--link); }
 .note-add { display: flex; flex-direction: column; gap: 6px; }
 .note-add textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 .note-add .btn { align-self: flex-start; }
@@ -1096,6 +1098,132 @@ dialog[open]::backdrop { animation: fade-in .26s ease; }
 @keyframes wn-kind { 0% { opacity: 0; transform: scale(.4) rotate(-8deg); } 4% { opacity: 1; transform: scale(1.12) rotate(6deg); }
   8%, 22% { opacity: 1; transform: scale(1) rotate(6deg); } 25%, 100% { opacity: 0; transform: scale(.9) rotate(6deg); } }
 @media (prefers-reduced-motion: reduce) { .wn-ill .wn-kinddoc b:first-of-type { opacity: 1 !important; transform: rotate(6deg) !important; } }
+
+/* Was ist neu: weitere Bilder (14.12.2026). Grundzustand = Endbild (Standbild bei „Bewegung reduzieren“),
+   die Keyframes spielen den Weg dorthin. `backwards`: während der Verzögerung gilt schon das erste Bild. */
+.wn-sheet em { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font-style: normal; font-size: 11px; font-weight: 700; color: #d9534f; }
+/* Trennblatt: ein Stapel, das QR-Blatt hebt sich heraus, die Briefe rücken auseinander */
+.wn-sep { position: relative; width: 58px; height: 80px; margin-top: 30px; }
+.wn-sep > div { position: absolute; inset: 0; }
+.wn-sepL { transform: translateX(-84px); animation: wn-sepL 3.4s cubic-bezier(.4,0,.2,1) infinite; }
+.wn-sepR { transform: translateX(84px); animation: wn-sepR 3.4s cubic-bezier(.4,0,.2,1) infinite; }
+.wn-sepQ { transform: translateY(-44px); animation: wn-sepQ 3.4s cubic-bezier(.4,0,.2,1) infinite; }
+.wn-qrsheet { display: flex; align-items: center; justify-content: center; border-color: var(--accent); border-width: 2px; color: #1d2b22; }
+.wn-qrsheet::before { display: none; }
+.wn-qrsheet svg { width: 42px; height: 42px; }
+@keyframes wn-sepL { 0%,25% { transform: translate(0, 10px); } 60%,90% { transform: translateX(-84px); } 100% { transform: translate(0, 10px); } }
+@keyframes wn-sepR { 0%,25% { transform: translate(3px, -6px); } 60%,90% { transform: translateX(84px); } 100% { transform: translate(3px, -6px); } }
+@keyframes wn-sepQ { 0%,25% { transform: translate(1px, 2px); } 50%,90% { transform: translateY(-44px); } 100% { transform: translate(1px, 2px); } }
+/* Anmelden: Karte mit Passwort und Code (Zwei-Faktor) bzw. Knopf des Anmelde-Dienstes */
+.wn-login { position: relative; width: 236px; padding: 16px; display: flex; flex-direction: column; gap: 12px; text-align: left; }
+.wn-pw { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--text-2); border-bottom: 1.5px solid var(--wn-line); padding-bottom: 8px; }
+.wn-pw b { color: var(--text); letter-spacing: 2px; }
+.wn-code { display: flex; gap: 6px; justify-content: space-between; }
+.wn-code span { width: 30px; height: 38px; border-radius: 8px; border: 1.5px solid var(--wn-line); display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; color: var(--text); }
+.wn-code b { animation: wn-dig 3.6s infinite backwards; }
+@keyframes wn-dig { 0% { opacity: 0; transform: translateY(6px); } 6%,82% { opacity: 1; transform: none; } 90%,100% { opacity: 0; } }
+.wn-lock { position: absolute; right: -16px; top: -16px; width: 44px; height: 44px; border-radius: 22px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; animation: wn-pop 3.6s .3s infinite backwards; }
+.wn-sso-t { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--text); }
+.wn-sso-t img { width: 30px; height: 30px; border-radius: 8px; background: #e8f3ec; }
+.wn-ssobtn { display: flex; align-items: center; gap: 8px; height: 42px; border-radius: 21px; background: var(--accent); color: #fff; font-size: 13px; white-space: nowrap; font-weight: 600; padding: 0 14px; animation: wn-press 3.6s infinite; }
+.wn-ssobtn svg { width: 20px; height: 20px; flex: none; }
+@keyframes wn-press { 0%,34% { transform: none; } 40% { transform: scale(.93); filter: brightness(.9); } 48%,100% { transform: none; } }
+/* PDF mit Passwort: Schlüssel kommt, Schloss geht auf */
+.wn-pdflock { position: relative; width: 200px; height: 130px; }
+.wn-pdfsheet { left: 36px; top: 14px; width: 76px; height: 98px; }
+.wn-padlock { position: absolute; left: 86px; top: 58px; color: var(--accent); }
+.wn-padlock svg { display: block; }
+.wn-shackle { transform: translateY(-4px); animation: wn-shackle 3.2s infinite; }
+@keyframes wn-shackle { 0%,48% { transform: none; } 58%,92% { transform: translateY(-4px); } 100% { transform: none; } }
+.wn-key { position: absolute; left: 124px; top: 52px; color: #c9962b; animation: wn-key 3.2s cubic-bezier(.3,.7,.3,1) infinite; }
+@keyframes wn-key { 0% { opacity: 0; transform: translateX(60px) rotate(-30deg); } 10% { opacity: 1; } 40%,92% { opacity: 1; transform: none; } 100% { opacity: 0; transform: none; } }
+/* Foto wird PDF */
+.wn-photo-row { display: flex; align-items: center; gap: 16px; }
+.wn-photo { position: relative; width: 78px; height: 78px; border-radius: 14px; overflow: hidden; box-shadow: 0 6px 14px rgba(0,0,0,.12); }
+.wn-photo svg { display: block; }
+.wn-photo b { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.55); color: #fff; font-size: 10px; border-radius: 6px; padding: 2px 6px; }
+.wn-arrow { color: var(--accent); animation: wn-nudge 2.8s ease-in-out infinite; }
+@keyframes wn-nudge { 0%,100% { transform: none; } 30% { transform: translateX(8px); } }
+.wn-topdf { position: relative; width: 62px; height: 80px; animation: wn-pop 2.8s infinite; }
+/* Seiten: drehen, löschen, teilen */
+.wn-pages { position: relative; display: flex; gap: 16px; align-items: center; }
+.wn-pg { position: relative; width: 50px; height: 66px; background: #fff; border: 1.5px solid #c8d8cd; border-radius: 6px; padding: 12px 8px; }
+.wn-pg i { display: block; height: 4px; border-radius: 2px; background: #cfe0d4; margin-bottom: 7px; }
+.wn-pg i:nth-child(2) { width: 70%; }
+.wn-pg span { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 12px; font-weight: 700; color: #46604f; }
+.wn-pg2 { transform: rotate(90deg); animation: wn-turn 3.6s infinite; }
+@keyframes wn-turn { 0%,12% { transform: none; } 28%,90% { transform: rotate(90deg); } 100% { transform: none; } }
+.wn-pg3 { opacity: .3; transform: scale(.8); border-color: #d9534f; animation: wn-gone 3.6s infinite; }
+@keyframes wn-gone { 0%,36% { opacity: 1; transform: none; border-color: #c8d8cd; } 50%,90% { opacity: .3; transform: scale(.8); border-color: #d9534f; } 100% { opacity: 1; transform: none; } }
+.wn-cut { position: absolute; left: 49px; top: -18px; bottom: -18px; width: 20px; color: var(--accent); display: flex; align-items: flex-start; justify-content: center;
+  border-left: 0; animation: wn-cutin 3.6s infinite; }
+.wn-cut::before { content: ""; position: absolute; left: 9px; top: 22px; bottom: 0; border-left: 2px dashed var(--accent); }
+@keyframes wn-cutin { 0%,58% { opacity: 0; transform: translateY(-8px); } 68%,90% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+.wn-empty { opacity: .25; transform: scale(.75); border-style: dashed; animation: wn-empty 3.2s infinite; }
+@keyframes wn-empty { 0%,30% { opacity: 1; transform: none; border-style: solid; } 50%,88% { opacity: .25; transform: scale(.75); border-style: dashed; } 100% { opacity: 1; transform: none; } }
+/* Texterkennung: Blatt mit Scanlinie, das Wort wechselt die Sprache */
+.wn-ocr { position: relative; width: 210px; height: 120px; background: #fff; border: 1.5px solid #c8d8cd; border-radius: 10px; padding: 16px; overflow: hidden; }
+.wn-ocr > i:not(.wn-ocrscan) { display: block; height: 5px; border-radius: 3px; background: #cfe0d4; margin-bottom: 9px; width: 60%; }
+.wn-ocr span { position: absolute; left: 0; right: 0; top: 54px; text-align: center; font-size: 24px; font-weight: 700; color: #1d2b22; opacity: 0; animation: wn-lang4 8s infinite; }
+.wn-ocr span:first-of-type { opacity: 1; }
+@keyframes wn-lang4 { 0% { opacity: 0; transform: translateY(8px); } 3%,21% { opacity: 1; transform: none; } 25%,100% { opacity: 0; transform: translateY(-8px); } }
+.wn-ocrscan { position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--accent); box-shadow: 0 0 12px var(--accent); opacity: 0; animation: wn-ocrscan 2s ease-in-out infinite; }
+@keyframes wn-ocrscan { 0% { transform: translateY(0); opacity: 0; } 10% { opacity: 1; } 80% { transform: translateY(116px); opacity: 1; } 100% { transform: translateY(116px); opacity: 0; } }
+/* Steuer-Paket: Belege fliegen in die Kiste */
+.wn-receipts { position: absolute; left: calc(50% - 138px); top: 66px; width: 70px; height: 90px; }
+.wn-rcpt { display: flex; align-items: flex-end; justify-content: center; }
+.wn-rcpt::before { top: 12px; }
+.wn-rcpt b { font-size: 16px; color: var(--accent); margin-bottom: 6px; }
+.wn-mv.wn-rcpt b { font-size: 12px; margin-bottom: 3px; }
+.wn-box { position: absolute; right: calc(50% - 140px); top: 54px; color: var(--accent); text-align: center; }
+.wn-box svg { display: block; }
+.wn-box b { position: absolute; left: 0; right: 0; bottom: -6px; font-size: 13px; color: var(--text); }
+/* Frag dieses Dokument: Funkel-Knopf, Antwort tippt sich */
+.wn-askdoc { position: relative; width: 272px; height: 140px; }
+.wn-askdoc .wn-sheet { left: 8px; top: 10px; width: 80px; height: 104px; }
+.wn-spark { position: absolute; right: -14px; bottom: -14px; width: 34px; height: 34px; border-radius: 17px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; animation: wn-pulse 1.6s ease-in-out infinite; }
+.wn-answer { position: absolute; left: 104px; top: 26px; padding: 10px 12px; font-size: 14px; color: var(--text); border-radius: 14px 14px 14px 4px; }
+.wn-answer span { display: block; overflow: hidden; white-space: nowrap; width: 17ch; animation: wn-type3 3.4s steps(17) infinite; }
+@keyframes wn-type3 { 0%,25% { width: 0; } 70%,100% { width: 17ch; } }
+/* Verlauf: Zeilen kommen nacheinander */
+.wn-hist { width: 240px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.wn-hist div { position: relative; display: flex; align-items: center; gap: 10px; height: 30px; font-size: 13px; color: var(--text); animation: wn-rowin 3.6s infinite backwards; }
+.wn-hist i { width: 10px; height: 10px; border-radius: 5px; background: var(--accent); flex: none; }
+.wn-hist div + div::before { content: ""; position: absolute; left: 4px; top: -14px; height: 18px; border-left: 2px solid var(--wn-line); }
+.wn-hist small { margin-left: auto; color: var(--text-2); font-size: 11px; }
+@keyframes wn-rowin { 0% { opacity: 0; transform: translateX(-10px); } 8%,86% { opacity: 1; transform: none; } 94%,100% { opacity: 0; } }
+/* Heute anpassen: ein Schalter geht aus und wieder an */
+.wn-today { display: flex; flex-direction: column; gap: 8px; width: 230px; }
+.wn-today > div { height: 38px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 13px; color: var(--text); border-radius: 12px; }
+.wn-today i { position: relative; width: 34px; height: 20px; border-radius: 10px; background: var(--accent); }
+.wn-today i::after { content: ""; position: absolute; top: 2px; left: 16px; width: 16px; height: 16px; border-radius: 8px; background: #fff; }
+.wn-tog { animation: wn-togrow 3.4s infinite; }
+.wn-tog i { animation: wn-togbg 3.4s infinite; }
+.wn-tog i::after { animation: wn-togknob 3.4s infinite; }
+@keyframes wn-togrow { 0%,30% { opacity: 1; } 40%,70% { opacity: .45; } 80%,100% { opacity: 1; } }
+@keyframes wn-togbg { 0%,30% { background: var(--accent); } 36%,72% { background: #c9cfcb; } 78%,100% { background: var(--accent); } }
+@keyframes wn-togknob { 0%,30% { left: 16px; } 36%,72% { left: 2px; } 78%,100% { left: 16px; } }
+/* Ziehen und ablegen */
+.wn-drop { position: absolute; right: calc(50% - 130px); top: 66px; color: var(--accent); animation: wn-catch 3.2s infinite; }
+.wn-drop svg { display: block; }
+@keyframes wn-catch { 0%,50% { transform: none; } 56% { transform: scale(1.1); } 64%,100% { transform: none; } }
+.wn-dragdoc { position: absolute; left: calc(50% - 120px); top: 84px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; color: var(--text);
+  transform: translate(160px, -6px) scale(.8); animation: wn-drag 3.2s cubic-bezier(.4,0,.2,1) infinite; }
+.wn-dragdoc b { width: 18px; height: 24px; border-radius: 4px; background: #fff; border: 1.5px solid #c8d8cd; }
+.wn-cursor { position: absolute; right: -8px; bottom: -14px; }
+@keyframes wn-drag { 0%,12% { transform: none; opacity: 1; } 50% { transform: translate(160px, -6px) scale(.8); opacity: 1; } 60%,90% { transform: translate(160px, -6px) scale(.5); opacity: 0; } 100% { transform: none; opacity: 0; } }
+/* App verbinden: QR wird gescannt, Haken */
+.wn-ok { padding: 0; width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; }
+/* Checkliste */
+.wn-check { width: 236px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.wn-check div { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text); }
+.wn-check i { width: 26px; height: 26px; border-radius: 13px; border: 2px solid var(--wn-line); flex: none; position: relative; }
+.wn-check b { position: absolute; inset: -2px; border-radius: 13px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; animation: wn-pop 3.2s infinite backwards; }
+.wn-check b svg { width: 16px; height: 16px; }
+@media (prefers-reduced-motion: reduce) {
+  .wn-ill .wn-ocr span { opacity: 0 !important; } .wn-ill .wn-ocr span:first-of-type { opacity: 1 !important; }
+  .wn-ill .wn-ocrscan, .wn-ill .wn-mv.wn-rcpt { opacity: 0 !important; }
+}
 
 /* Tab-Leiste am Handy (wie in der App): Heute · Dokumente · Ablegen · Geld · Familie, schwebende Glas-Kapsel unten
    mit rundem „+“ in der Mitte. Breiter (ab 768 px) bleibt der Umschalter oben neben der Begrüßung. */

@@ -9,7 +9,7 @@ def test_ping_public_health_needs_login(client, admin):
 
 
 def test_bootstrap_token_only_until_first_user(client, admin):
-    r = client.get("/auth/me", headers={"Authorization": "Bearer boot-token"})
+    r = client.get("/auth/me", headers={"Authorization": "Bearer boot-token-for-tests"})
     assert r.status_code == 401
 
 

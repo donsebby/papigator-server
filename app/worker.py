@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 
-from . import config, llm, processing
+from . import cloudocr, config, llm, processing
 from .db import connect, get_setting
 
 log = logging.getLogger("papigator.worker")
@@ -54,23 +54,40 @@ def ocr_one(doc_id: int) -> None:
     pdf = processing.doc_path(doc_id)
     with connect() as con:
         con.execute("UPDATE documents SET status='processing', error=NULL WHERE id=?", (doc_id,))
-        row = con.execute("SELECT text, text_source, page_count FROM documents WHERE id=?", (doc_id,)).fetchone()
+        row = con.execute("SELECT text, text_source, page_count, ext_link_id FROM documents WHERE id=?", (doc_id,)).fetchone()
         drop_blank = get_setting(con, "blank_pages") == "1"
+        separators = get_setting(con, "separator_pages", "1") == "1"
+    cloud_key = None if row["ext_link_id"] else _cloud_key()
     try:
+        first = not row["page_count"] and not row["text"]
+        # Trennblätter (14.12.2026): ein Stapel in einem Scan wird an den Papigator-QR-Blättern geteilt – wie leere
+        # Seiten nur beim ersten Durchlauf eines neuen Scans und nie, wenn das Gerät schon Text mitgeschickt hat
+        if separators and first and split_at_separators(doc_id, pdf):
+            return
         # Leere Seiten (Rückseiten beim Duplex-Scan) nur beim ersten Durchlauf eines neuen Scans entfernen –
         # nie beim Neu-Erkennen und nie, wenn das Gerät schon Text mitgeschickt hat (08.12.2026)
-        if drop_blank and not row["page_count"] and not row["text"]:
+        if drop_blank and first:
             remove_blank_pages(doc_id, pdf)
         pages = processing.page_count(pdf)
         text, source = (row["text"] or ""), (row["text_source"] or "")
         if not text:
+            # Textebene von einem früheren OCR-Lauf (Neu erkennen, Seiten bearbeiten): bleibt ein Scan – sonst sähe
+            # die Cloud-OCR solche Dokumente nie wieder
+            scanned = row["text_source"] in ("ocr", "ocr_cloud")
             text = processing.extract_text(pdf)
-            source = "pdf"
+            source = "ocr" if scanned else "pdf"
             if not processing.has_enough_text(text, pages):
                 log.info("OCR für Dokument %s", doc_id)
+                scanned = True
                 ocr_text = processing.run_ocr(pdf)
                 if len(ocr_text) > len(text):
                     text, source = ocr_text, "ocr"
+            # Cloud-OCR (14.12.2026, app/cloudocr.py): nur für Scans und nur, wenn ein Admin es eingeschaltet hat; die
+            # Textebene von ocrmypdf bleibt im PDF, Mistrals Text ersetzt nur den Text für Suche und KI
+            if cloud_key and scanned:
+                cloud_text = cloudocr.recognize(pdf, cloud_key, pages, doc_id)
+                if len(cloud_text) > len(text):
+                    text, source = cloud_text, "ocr_cloud"
         processing.make_thumbnail(pdf, processing.thumb_path(doc_id))
         with connect() as con:
             # llm_status 'keep': nur der Text war neu zu lesen (Seiten gelöscht/wiederhergestellt) – keine neue KI-Runde
@@ -88,6 +105,52 @@ def ocr_one(doc_id: int) -> None:
         log.exception("Dokument %s: OCR fehlgeschlagen", doc_id)
         with connect() as con:
             con.execute("UPDATE documents SET status='error', error=? WHERE id=?", (str(e)[:500], doc_id))
+
+
+def _cloud_key() -> str | None:
+    """Schlüssel der Cloud-OCR, falls eingeschaltet. Nie ein Grund, dass ein Dokument hängen bleibt."""
+    try:
+        with connect() as con:
+            return cloudocr.active_key(con)
+    except Exception:
+        log.exception("Cloud-OCR-Einstellung nicht lesbar – nur lokale OCR")
+        return None
+
+
+def split_at_separators(doc_id: int, pdf) -> bool:
+    """Am Trennblatt teilen. True = in neue Dokumente geteilt (das alte liegt im Papierkorb, die Teile warten auf OCR).
+    Nur ein Teil übrig (Blatt am Anfang/Ende): Trennblatt entfernen und normal weitermachen (False)."""
+    try:
+        total = processing.page_count(pdf)
+        if total < 2:
+            return False
+        seps = processing.separator_pages(pdf)
+        if not seps:
+            return False
+        blank = processing.blank_pages(pdf) if any(i + 1 < total for i in seps) else []
+    except Exception:
+        log.exception("Dokument %s: Suche nach Trennblättern fehlgeschlagen", doc_id)
+        return False
+    parts = processing.separator_parts(total, seps, blank)
+    if not parts:
+        return False                      # nur Trennblätter – so lassen, wie es kam
+    from . import history, splitting
+    if len(parts) == 1:
+        processing.keep_original(doc_id)
+        processing.write_pages(pdf, [(i, 0) for i in parts[0]], pdf)
+        with connect() as con:
+            history.add(con, doc_id, None, "pages", total, len(parts[0]), actor="system")
+        log.info("Dokument %s: Trennblatt entfernt", doc_id)
+        return False
+    with connect() as con:
+        row = con.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+        history.add(con, doc_id, None, "separated", None, len(parts), actor="system")
+        new_ids = splitting.split_document(con, row, [[(i, 0) for i in part] for part in parts], None,
+                                           copy_tags=True, actor="system")
+        con.execute("UPDATE documents SET status='done', llm_status='done', page_count=? WHERE id=?", (total, doc_id))
+    log.info("Dokument %s: am Trennblatt in %d Dokumente geteilt (%s)", doc_id, len(new_ids), new_ids)
+    wake()
+    return True
 
 
 def remove_blank_pages(doc_id: int, pdf) -> int:

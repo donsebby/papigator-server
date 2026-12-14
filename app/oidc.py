@@ -237,7 +237,7 @@ def _back(path: str) -> RedirectResponse:
 @router.get("/auth/oidc/callback")
 def oidc_callback(request: Request, state: str = "", code: str = "", error: Optional[str] = None):
     with connect() as con:
-        bound = bool(state) and secrets.compare_digest(request.cookies.get(STATE_COOKIE, ""), state)
+        bound = bool(state) and secrets.compare_digest(request.cookies.get(STATE_COOKIE, "").encode(), state.encode())
         pending = con.execute(f"SELECT * FROM oidc_pending WHERE state=? AND created_at >= datetime('now', "
                               f"'-{PENDING_MINUTES} minutes')", (state,)).fetchone() if bound else None
         if pending:
@@ -291,7 +291,7 @@ def oidc_exchange(body: ExchangeIn, request: Request):
         row = con.execute(f"SELECT * FROM oidc_codes WHERE code=? AND created_at >= datetime('now', "
                           f"'-{CODE_SECONDS} seconds')", (security.token_hash(body.code),)).fetchone()
         con.execute("DELETE FROM oidc_codes WHERE code=?", (security.token_hash(body.code),))
-        if not row or not secrets.compare_digest(row["challenge"], _challenge(body.verifier)):
+        if not row or not secrets.compare_digest(row["challenge"].encode(), _challenge(body.verifier).encode()):
             raise HTTPException(401, "Anmeldung abgelaufen – bitte noch einmal")
         from .main import client_ip
         token = auth.new_session(con, row["user_id"], (body.label or "iPhone")[:60], client_ip(request))

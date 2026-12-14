@@ -80,7 +80,8 @@ def pdf_problem(pdf: Path) -> str | None:
             except Exception:
                 opened = 0
             if not opened:
-                return "Das PDF ist mit einem Passwort geschützt – bitte ohne Passwort speichern und erneut ablegen."
+                return ("Das PDF ist mit einem Passwort geschützt – hinterlege das Passwort unter Einstellungen → "
+                        "PDF-Passwörter oder speichere es ohne Passwort.")
         if len(reader.pages) < 1:
             return "Das PDF hat keine Seiten."
     except Exception:
@@ -220,6 +221,10 @@ def render_page(pdf: Path, page: int, width: int = 300) -> bytes:
 # Punkte dunkler als 160): leere Seite mit Staub und Scannerkante ~0,00001, Seite nur mit der Fußzeile „Seite 2 von 2“
 # ~0,00036, durchscheinende Rückseite 0. Im Zweifel bleibt eine Seite – lieber eine leere zu viel als Inhalt weg.
 BLANK_DPI = 50
+# Feste Pixelgröße statt dpi (14.12.2026): ein winziges PDF mit riesigen Seiten (200 × 200 Zoll) ergab sonst
+# 400 MB je Seitenbild und füllte den Temp-Ordner. Lange Seite wie A4 bei BLANK_DPI bzw. SEPARATOR_DPI.
+BLANK_PX = round(11.7 * BLANK_DPI)
+SCAN_MAX_PAGES = 500   # leere Seiten / Trennblätter nur bis zu dieser Seitenzahl suchen
 BLANK_INK = 0.0001
 
 
@@ -239,7 +244,7 @@ def blank_pages(pdf: Path) -> list[int]:
     from PIL import Image
     reader = PdfReader(str(pdf))
     n = len(reader.pages)
-    if n < 2:
+    if n < 2 or n > SCAN_MAX_PAGES:
         return []
     candidates = []
     for i, page in enumerate(reader.pages):
@@ -254,8 +259,8 @@ def blank_pages(pdf: Path) -> list[int]:
     out = []
     with tempfile.TemporaryDirectory() as tmp:
         prefix = Path(tmp) / "b"
-        subprocess.run(["pdftoppm", "-gray", "-r", str(BLANK_DPI), str(pdf), str(prefix)], check=True, timeout=300,
-                       env=tool_env())
+        subprocess.run(["pdftoppm", "-gray", "-scale-to", str(BLANK_PX), str(pdf), str(prefix)], check=True,
+                       timeout=300, env=tool_env())
         files = sorted(Path(tmp).glob("b*.pgm"))
         if len(files) != n:
             return []
@@ -264,6 +269,89 @@ def blank_pages(pdf: Path) -> list[int]:
                 if ink_ratio(img) < BLANK_INK:
                     out.append(i)
     return out if len(out) < n else []
+
+
+# ---------- Trennblatt (14.12.2026) ----------
+# Ein ausgedrucktes Blatt mit QR-Code zwischen zwei Dokumenten: der ganze Stapel wird in einem Scan abgelegt und beim
+# Eingang an diesen Blättern geteilt. Erkannt wird NUR genau dieser Inhalt – Rechnungen tragen oft eigene QR-Codes
+# (GiroCode, Paketschein), die nie teilen dürfen.
+SEPARATOR_CODE = "PAPIGATOR:TRENNBLATT"
+SEPARATOR_DPI = 100
+SEPARATOR_PX = round(11.7 * SEPARATOR_DPI)   # siehe BLANK_PX
+SEPARATOR_TEXT = {
+    "de": ("Papigator · Trennblatt", ["Zwischen zwei Dokumente legen und den ganzen Stapel auf einmal scannen.",
+                                      "Papigator teilt den Scan an diesem Blatt in einzelne Dokumente.",
+                                      "Das Blatt selbst und seine leere Rückseite werden entfernt.",
+                                      "Mehrfach ausdrucken und immer wieder benutzen."]),
+    "en": ("Papigator · Separator sheet", ["Put it between two documents and scan the whole stack at once.",
+                                           "Papigator splits the scan at this sheet into separate documents.",
+                                           "The sheet itself and its blank back are removed.",
+                                           "Print several and reuse them."]),
+}
+
+
+def separator_pdf(lang: str = "de") -> bytes:
+    """Das Trennblatt als A4-PDF: großer QR-Code (Fehlerkorrektur H, verträgt Knicke und Flecken) und eine kurze Anleitung."""
+    import io
+    import zxingcpp
+    from PIL import Image, ImageDraw, ImageFont
+    dpi, w, h = 150, 1240, 1754
+    page = Image.new("L", (w, h), 255)
+    code = zxingcpp.create_barcode(SEPARATOR_CODE, zxingcpp.BarcodeFormat.QRCode, ec_level="H").to_image(scale=1)
+    rows, cols = code.shape
+    qr = Image.frombytes("L", (cols, rows), bytes(memoryview(code))).resize((620, 620), Image.Resampling.NEAREST)
+    page.paste(qr, ((w - 620) // 2, 560))
+    draw = ImageDraw.Draw(page)
+    title, lines = SEPARATOR_TEXT.get(lang, SEPARATOR_TEXT["de"])
+    big, small = ImageFont.load_default(size=64), ImageFont.load_default(size=32)
+    draw.text((w // 2, 300), title, font=big, fill=0, anchor="mm")
+    for i, line in enumerate(lines):
+        draw.text((w // 2, 1300 + i * 52), line, font=small, fill=80, anchor="mm")
+    out = io.BytesIO()
+    page.save(out, "PDF", resolution=dpi, title="Papigator")
+    return out.getvalue()
+
+
+def separator_pages(pdf: Path) -> list[int]:
+    """Seiten (ab 0) mit dem Papigator-QR-Code. Leer, wenn keine – oder wenn sich die Seiten nicht lesen lassen."""
+    import zxingcpp
+    from PIL import Image
+    out = []
+    total = page_count(pdf)
+    if not total or total > SCAN_MAX_PAGES:
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / "s"
+        subprocess.run(["pdftoppm", "-gray", "-scale-to", str(SEPARATOR_PX), str(pdf), str(prefix)], check=True,
+                       timeout=600, env=tool_env())
+        files = sorted(Path(tmp).glob("s*.pgm"))
+        if len(files) != total:
+            return []
+        for i, f in enumerate(files):
+            with Image.open(f) as img:
+                codes = zxingcpp.read_barcodes(img, formats=zxingcpp.BarcodeFormat.QRCode)
+            if any(c.text == SEPARATOR_CODE for c in codes):
+                out.append(i)
+    return out
+
+
+def separator_parts(total: int, separators: list[int], blank: list[int]) -> list[list[int]]:
+    """Seiten (ab 0) je Teil. Trennblätter fallen weg, ebenso eine leere Seite direkt dahinter (Rückseite beim
+    beidseitigen Scannen). Leere Teile (Trennblatt am Anfang/Ende, zwei hintereinander) gibt es nicht."""
+    sep, blank_set = set(separators), set(blank)
+    drop = sep | {i + 1 for i in sep if i + 1 in blank_set and i + 1 not in sep}
+    parts, cur = [], []
+    for i in range(total):
+        if i in sep:
+            if cur:
+                parts.append(cur)
+            cur = []
+            continue
+        if i not in drop:
+            cur.append(i)
+    if cur:
+        parts.append(cur)
+    return parts
 
 
 # ---------- Tagging ----------
@@ -722,20 +810,36 @@ def _date_plausible(iso: str) -> bool:
     return v.year >= 1950 and v <= datetime.date.today() + datetime.timedelta(days=7)
 
 
+DATE_TEXT_MAX = 200_000
+DATE_WINDOW = 300
+
+
 def date_from_text(text: str | None) -> str | None:
     """Ausstellungsdatum ohne KI – nur wenn eindeutig, sonst None."""
     if not text:
         return None
-    t = _ocr_digits(text)
+    # Nur in einem Fenster um jedes Datum suchen (14.12.2026): eine einzige sehr lange Zeile voller Daten machte das
+    # sonst quadratisch langsam (136 KB ≈ 1 Minute) – und das läuft in einer offenen Schreib-Transaktion.
+    t = _ocr_digits(text[:DATE_TEXT_MAX])
     labeled, plain = set(), []
     for m in _DATE_ANY.finditer(t):
         iso = _date_iso(m)
         if not iso:
             continue
-        start = t.rfind("\n", 0, m.start()) + 1
+        lo = max(0, m.start() - DATE_WINDOW)
+        nl = t.rfind("\n", lo, m.start())
+        if nl < 0 and lo > 0:                       # Zeile länger als das Fenster: nur dessen Ende ansehen
+            window = t[lo:m.start()]
+            if _DATE_LABEL.search(window[-120:]):
+                labeled.add(iso)
+            else:
+                plain.append((iso, window[-40:]))
+            continue
+        start = nl + 1
         line_before = t[start:m.start()]
-        prev_line = t[t.rfind("\n", 0, max(start - 1, 0)) + 1:start] if start else ""
-        rest = t[m.end():(t.find("\n", m.end()) + 1 or len(t) + 1) - 1].strip()
+        prev_line = t[t.rfind("\n", max(0, start - 1 - DATE_WINDOW), max(start - 1, 0)) + 1:start] if start else ""
+        nl_after = t.find("\n", m.end(), m.end() + DATE_WINDOW)
+        rest = t[m.end():nl_after if nl_after >= 0 else min(len(t), m.end() + DATE_WINDOW)].strip()
         alone = not line_before.strip()
         if _DATE_LABEL.search(line_before) or (alone and _DATE_LABEL.search(prev_line)):
             labeled.add(iso)
@@ -1330,6 +1434,13 @@ def _due_is_payment(note) -> bool:
     return bool(note) and bool(_PAYMENT_NOTE.search(str(note))) and not _CANCEL_NOTE.search(str(note))
 
 
+def _tax_only_if_in_text(fields: dict, text: str | None) -> None:
+    """§ 35a-Anteil der KI nur, wenn die Zahl so im Text steht (Regel: KI-Werte nur aus dem Text, 14.12.2026) –
+    er landet im Steuer-Paket."""
+    if "tax_35a" in fields and not amount_in_text(fields["tax_35a"], text or ""):
+        del fields["tax_35a"]
+
+
 def apply_money(con, doc_id: int, data: dict) -> None:
     """Nur die Geld-Felder nachtragen (Altbestand) – Titel, Datum, Tags und ein gespeicherter Betrag bleiben, wie sie
     sind. Fehlt der Betrag (abgelegt, als es keine Geld-Felder gab), kommt er dazu – wenn er so im Text steht.
@@ -1337,6 +1448,7 @@ def apply_money(con, doc_id: int, data: dict) -> None:
     fields = money_fields(data)
     new_amount = _amount(data.get("amount"))
     row = con.execute("SELECT amount, currency, text FROM documents WHERE id=?", (doc_id,)).fetchone()
+    _tax_only_if_in_text(fields, row["text"] if row else "")
     if row and row["amount"] is None and new_amount is not None:
         if amount_in_text(new_amount, row["text"] or ""):
             fields["amount"] = new_amount
@@ -1521,6 +1633,8 @@ def mark_hand_fields(con, doc_id: int, names) -> None:
 def apply_llm(con, doc_id: int, data: dict, allowed: set[str] | None = None) -> None:
     """allowed: wenn gesetzt, werden nur Tags daraus (case-insensitive) übernommen."""
     fields = money_fields(data)
+    trow = con.execute("SELECT text FROM documents WHERE id=?", (doc_id,)).fetchone()
+    _tax_only_if_in_text(fields, trow["text"] if trow else "")
     fields.update({k: v for k, v in kind_fields(con, doc_id, data).items() if k != "doc_kind"})
     if data.get("sender") not in (None, ""):
         from .extras import canonical_sender   # späte Bindung: extras importiert processing

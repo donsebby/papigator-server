@@ -6,13 +6,13 @@ import json
 import re
 import logging
 import statistics
-import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import processing
+from .inbox import temp_path as _temp_path  # noqa: E402  mkstemp ohne offenen Deskriptor
 
 log = logging.getLogger("papigator.extras")
 
@@ -263,13 +263,13 @@ def build_package(con, owners: list[int], year: int | None, tags: list[str], sen
             writer.add_outline_item(f"{i}. {e['date']} {e['title'][:60]}", page_no)
             page_no += len(rd.pages)
         except Exception as ex:
-            log.warning("Steuer-Paket: %s übersprungen (%s)", e["file"], ex)
-    merged = Path(tempfile.mkstemp(suffix=".pdf")[1])
+            log.warning("Steuer-Paket: Dokument %s übersprungen (%s)", e["id"], type(ex).__name__)   # kein Titel ins Log
+    merged = _temp_path(".pdf")
     with open(merged, "wb") as fh:
         writer.write(fh)
     toc_pdf.unlink(missing_ok=True)
 
-    out = Path(tempfile.mkstemp(suffix=".zip")[1])
+    out = _temp_path(".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         z.write(merged, f"{_safe(title)} - alle Dokumente.pdf")
         z.writestr(f"{_safe(title)} - Uebersicht.csv", "﻿" + buf.getvalue())
@@ -610,7 +610,7 @@ def build_tag_export(con, owners: list[int], tag_id: int, same: list[int] | None
                     csv_cell(r["currency"]), csv_cell(e["path"])])
 
     top = safe_name(root)
-    out = Path(tempfile.mkstemp(suffix=".zip")[1])
+    out = _temp_path(".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
         z.write(toc, f"{top}/Inhaltsverzeichnis.pdf")
         z.writestr(f"{top}/Inhaltsverzeichnis.csv", "﻿" + buf.getvalue())

@@ -13,7 +13,7 @@ from pathlib import Path
 # Vor dem Import der App setzen – config liest die Umgebung beim Import
 _ROOT = Path(tempfile.mkdtemp(prefix="papigator-test-"))
 os.environ["PAPIGATOR_DATA"] = str(_ROOT / "data")
-os.environ["PAPIGATOR_TOKEN"] = "boot-token"
+os.environ["PAPIGATOR_TOKEN"] = "boot-token-for-tests"
 os.environ["PAPIGATOR_INBOX"] = str(_ROOT / "inbox")
 os.environ["PAPIGATOR_DISCOVERY"] = "0"   # kein Bonjour aus Tests ins echte Netz (test_discovery mockt Zeroconf)
 os.environ.pop("PAPIGATOR_LLM_URL", None)
@@ -110,7 +110,7 @@ def login(client: TestClient, username: str, password: str = PASSWORD) -> Api:
 def admin(client) -> Api:
     """Erster Nutzer (wird automatisch Admin), angelegt mit dem Bootstrap-Token."""
     r = client.post("/users", json={"username": "alex", "display_name": "Alex", "password": PASSWORD},
-                    headers={"Authorization": "Bearer boot-token"})
+                    headers={"Authorization": "Bearer boot-token-for-tests"})
     assert r.status_code == 201, r.text
     return login(client, "alex")
 

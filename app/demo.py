@@ -108,6 +108,15 @@ DENY: list[tuple[str, str, Optional[Callable]]] = [
     # Kalender-Abo: ein Link ohne Anmeldung – in der Demo nicht
     ("POST", "/calendar/feed", None),
     ("DELETE", "/calendar/feed", None),
+    # PDF-Passwörter (14.12.2026): gemeinsames Konto – kein Besucher hinterlegt etwas für alle
+    ("POST", "/settings/pdf-passwords", None),
+    ("DELETE", "/settings/pdf-passwords/{pid}", None),
+    # Zwei-Faktor-Anmeldung (14.12.2026): ein Besucher sperrte sonst das gemeinsame Konto für alle anderen
+    ("POST", "/auth/2fa/setup", None),
+    ("POST", "/auth/2fa/enable", None),
+    ("POST", "/auth/2fa/disable", None),
+    ("POST", "/auth/2fa/recovery", None),
+    ("DELETE", "/users/{user_id}/2fa", None),
     # Notizen: in der öffentlichen Demo sähen alle Besucher, was einer schreibt
     ("POST", "/documents/{doc_id}/notes", None),
     ("DELETE", "/documents/{doc_id}/notes/{note_id}", None),

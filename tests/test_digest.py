@@ -93,7 +93,7 @@ def test_validation(admin, smtp):
 
 
 def test_bootstrap_cannot_subscribe(client):
-    r = client.put("/digest", json={"enabled": True, "email": "a@example.org"}, headers={"Authorization": "Bearer boot-token"})
+    r = client.put("/digest", json={"enabled": True, "email": "a@example.org"}, headers={"Authorization": "Bearer boot-token-for-tests"})
     assert r.status_code == 400
 
 

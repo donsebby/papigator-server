@@ -25,6 +25,7 @@ async function api(path, opts = {}) {
     // Fehlertexte des Servers sind deutsch – in der Sprache der Oberfläche zeigen (i18n.js → trErr)
     const msg = trErr(typeof detail === "string" ? detail : (detail && detail.message) || r.statusText);
     const err = new Error(msg); err.status = r.status; err.detail = detail;
+    err.twoFactor = r.headers.get("X-Papigator-2FA") === "required";   // Anmeldung: Passwort stimmt, Code fehlt/falsch
     throw err;
   }
   return r.status === 204 ? null : r.json();
@@ -54,6 +55,15 @@ const WN_SVG = {
   folder: `<svg width="92" height="92" viewBox="0 0 24 24" fill="currentColor"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>`,
   mail: `<svg width="120" height="120" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="5.5" width="18" height="13" rx="2" fill="var(--surface-solid)"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/></svg>`,
   shield: `<svg width="110" height="110" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  lock: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`,
+  padlock: `<svg width="50" height="50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path class="wn-shackle" d="M8 11V8a4 4 0 0 1 8 0v3"/><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><circle cx="12" cy="16" r="1.6" fill="#fff" stroke="none"/></svg>`,
+  key: `<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8M16 7l3 3M14 9l2 2"/></svg>`,
+  scissors: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg>`,
+  box: `<svg width="100" height="100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z" fill="var(--surface-solid)"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>`,
+  sparkle: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.3 6.3 2.2-6.3 2.2L12 19l-2.2-6.3-6.3-2.2 6.3-2.2z"/></svg>`,
+  cursor: `<svg class="wn-cursor" width="22" height="22" viewBox="0 0 24 24" fill="#1d2b22" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>`,
+  photo: `<svg width="78" height="78" viewBox="0 0 74 74"><rect width="74" height="74" fill="#bfe3f5"/><circle cx="54" cy="20" r="8" fill="#f7c948"/><path d="M0 60 22 34l14 16 10-10 28 26v8H0z" fill="#4f8f6a"/></svg>`,
+  arrow: `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg>`,
 };
 // Ein ausgedachter QR-Code (Muster fest, kein Inhalt) – nur fürs Bild bei „Bezahlen per QR“
 function wnQR() {
@@ -87,6 +97,35 @@ const WN_ILL = {
   import: () => `<div class="wn-zip wn-card">ZIP</div>${[0, 1, 2].map((i) => `<div class="wn-sheet wn-mv" style="animation-delay:${i * .6}s"></div>`).join("")}<div class="wn-folder">${WN_SVG.folder}</div>`,
   lang: () => `<div class="wn-bubble wn-card"><span>Hallo!</span><span>Hello!</span></div>`,
   mail: () => `<div class="wn-env">${WN_SVG.mail}<b>1</b></div>`,
+  // Weitere Bilder (14.12.2026) – jede Karte zeigt, worum es geht. Grundzustand im CSS = Endbild, damit „Bewegung
+  // reduzieren“ ein sinnvolles Standbild zeigt. Gleiche Namen in der App (WhatsNewView.swift), soweit es dort Karten gibt.
+  separator: () => `<div class="wn-sep">
+    <div class="wn-sepL"><div class="wn-sheet" style="left:-4px;top:6px"></div><div class="wn-sheet"></div></div>
+    <div class="wn-sepQ"><div class="wn-sheet wn-qrsheet">${wnQR()}</div></div>
+    <div class="wn-sepR"><div class="wn-sheet" style="left:-4px;top:6px"></div><div class="wn-sheet"></div></div></div>`,
+  twofactor: () => `<div class="wn-login wn-card"><div class="wn-pw"><span>${tr("Passwort")}</span><b>••••••••</b></div>
+    <div class="wn-code">${"482913".split("").map((d, i) => `<span><b style="animation-delay:${(.4 + i * .22).toFixed(2)}s">${d}</b></span>`).join("")}</div>
+    <div class="wn-lock">${WN_SVG.lock}</div></div>`,
+  pdflock: () => `<div class="wn-pdflock"><div class="wn-sheet wn-pdfsheet"><em>PDF</em></div><div class="wn-padlock">${WN_SVG.padlock}</div><div class="wn-key">${WN_SVG.key}</div></div>`,
+  photo: () => `<div class="wn-photo-row"><div class="wn-photo">${WN_SVG.photo}<b>HEIC</b></div><div class="wn-arrow">${WN_SVG.arrow}</div>
+    <div class="wn-sheet wn-topdf"><em>PDF</em></div></div>`,
+  pages: () => `<div class="wn-pages">${[1, 2, 3].map((n) => `<div class="wn-pg wn-pg${n}"><i></i><i></i><span>${n}</span></div>`).join("")}<div class="wn-cut">${WN_SVG.scissors}</div></div>`,
+  blank: () => `<div class="wn-pages">${[1, 0, 1, 0].map((w) => `<div class="wn-pg${w ? "" : " wn-empty"}">${w ? "<i></i><i></i><i></i>" : ""}</div>`).join("")}</div>`,
+  ocrlang: () => `<div class="wn-ocr"><i></i><i></i>${["Dzień dobry", "Merhaba", "Bonjour", "Γειά σου"].map((w, k) => `<span style="animation-delay:${k ? -(8 - 2 * k) : 0}s">${w}</span>`).join("")}<i class="wn-ocrscan"></i></div>`,
+  taxpack: () => `<div class="wn-receipts">${[0, 1, 2].map((i) => `<div class="wn-sheet wn-rcpt" style="left:${i * 6}px;top:${i * 6}px"><b>€</b></div>`).join("")}</div>
+    ${[0, 1, 2].map((i) => `<div class="wn-sheet wn-mv wn-rcpt" style="animation-delay:${i * .6}s"><b>€</b></div>`).join("")}<div class="wn-box">${WN_SVG.box}<b>2026</b></div>`,
+  askdoc: () => `<div class="wn-askdoc"><div class="wn-sheet"><i class="wn-spark">${WN_SVG.sparkle}</i></div>
+    <div class="wn-answer wn-card"><span>${tr("Zahlen bis 31.12.")}</span></div></div>`,
+  history: () => `<div class="wn-hist wn-card">${[[tr("Titel geändert"), "Alex"], [tr("Betrag 49,90 €"), "Sam"], [tr("Tag „Strom“"), "Alex"]]
+    .map(([t, w], i) => `<div style="animation-delay:${(.2 + i * .45).toFixed(2)}s"><i></i><span>${t}</span><small>${w}</small></div>`).join("")}</div>`,
+  sso: () => `<div class="wn-login wn-card"><div class="wn-sso-t"><img src="mascot.png" alt="">Papigator</div>
+    <div class="wn-ssobtn">${WN_SVG.key}<span>${tr("Mit Pocket ID anmelden")}</span></div><div class="wn-lock">${WN_SVG.check}</div></div>`,
+  today: () => `<div class="wn-today">${[tr("Kündigen möglich"), tr("Steuerjahr"), tr("Vor einem Jahr")]
+    .map((t, i) => `<div class="wn-card${i === 1 ? " wn-tog" : ""}"><span>${t}</span><i></i></div>`).join("")}</div>`,
+  drag: () => `<div class="wn-drop">${WN_SVG.folder}</div><div class="wn-dragdoc wn-card"><b></b>${tr("Rechnung")}${WN_SVG.cursor}</div>`,
+  qrconnect: () => `<div class="wn-qr">${wnQR()}<i class="wn-scanline"></i></div><div class="wn-amount wn-ok">${WN_SVG.check}</div>`,
+  checklist: () => `<div class="wn-check wn-card">${[tr("Personalausweis"), tr("Versicherungen"), tr("Vorsorgevollmacht")]
+    .map((t, i) => `<div><i><b style="animation-delay:${(.3 + i * .5).toFixed(2)}s">${WN_SVG.check}</b></i><span>${t}</span></div>`).join("")}</div>`,
 };
 let wn = null, wnChecked = false;
 async function checkWhatsNew(show = null) {
@@ -315,11 +354,21 @@ function toast(msg, ms = 2500, action = null) {
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await api("/auth/login", json("POST", { username: $("#login-user").value, password: $("#login-pass").value, label: "Web" }));
+    const code = $("#login-code").value.trim();
+    await api("/auth/login", json("POST", { username: $("#login-user").value, password: $("#login-pass").value, label: "Web",
+                                            ...(code ? { code } : {}) }));
     $("#login-error").classList.add("hidden");
-    $("#login-pass").value = "";
+    $("#login-pass").value = ""; $("#login-code").value = ""; $("#login-code").classList.add("hidden");
     enterMain();
-  } catch (err) { $("#login-error").textContent = err.message; $("#login-error").classList.remove("hidden"); }
+  } catch (err) {
+    // Zwei-Faktor-Anmeldung: Code-Feld zeigen, die Meldung des Servers sagt, was fehlt
+    if (err.twoFactor) {
+      $("#login-code").classList.remove("hidden"); $("#login-code").value = ""; $("#login-code").focus();
+      $("#login-error").textContent = $("#login-code").dataset.asked ? err.message : tr("Bitte den Code aus deiner Authentifizierungs-App eingeben");
+      $("#login-code").dataset.asked = "1";
+    } else $("#login-error").textContent = err.message;
+    $("#login-error").classList.remove("hidden");
+  }
 });
 $("#to-setup").onclick = (e) => { e.preventDefault(); show("#setup"); };
 $("#to-login").onclick = (e) => { e.preventDefault(); showLogin(); };
@@ -1732,12 +1781,19 @@ function onboardingCard() {
 // Zusatzkarten (28.11.2026, Server: app/today.py; „Zuletzt angesehen“ nur in diesem Browser). top: vor „Im Blick“,
 // mid: danach, end: ganz unten; week: eine Zeile über den Spalten
 const T_DOC = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`;
-function lastSeen() { try { return JSON.parse(localStorage.getItem("bl.lastseen") || "[]"); } catch { return []; } }
+// Persönliches im Browser je Konto (14.12.2026): zuletzt angesehene Titel und die Absenderadresse des Kündigungshelfers
+// gehören nicht dem nächsten, der sich am selben Rechner anmeldet; beim Abmelden weg.
+function userKey(k) { return `${k}.${state.me?.id ?? 0}`; }
+function forgetPersonal() {
+  try { for (const k of Object.keys(localStorage)) if (/^bl\.(lastseen|cancel\.me)(\.|$)/.test(k)) localStorage.removeItem(k); } catch {}
+}
+try { localStorage.removeItem("bl.lastseen"); localStorage.removeItem("bl.cancel.me"); } catch {}   // alte, kontolose Schlüssel
+function lastSeen() { try { return JSON.parse(localStorage.getItem(userKey("bl.lastseen")) || "[]"); } catch { return []; } }
 function rememberSeen(d) {
   const list = [{ id: d.id, title: d.title }, ...lastSeen().filter((x) => x.id !== d.id)].slice(0, 6);
-  try { localStorage.setItem("bl.lastseen", JSON.stringify(list)); } catch {}
+  try { localStorage.setItem(userKey("bl.lastseen"), JSON.stringify(list)); } catch {}
 }
-function forgetSeen(id) { try { localStorage.setItem("bl.lastseen", JSON.stringify(lastSeen().filter((x) => x.id !== id))); } catch {} }
+function forgetSeen(id) { try { localStorage.setItem(userKey("bl.lastseen"), JSON.stringify(lastSeen().filter((x) => x.id !== id))); } catch {} }
 function tCard(cls, icon, title, body, link = "") {
   return `<section class="tcard ${cls}"><div class="t-head"><span class="t-ic">${icon}</span><h2>${esc(title)}</h2>${link}</div>${body}</section>`;
 }
@@ -2704,22 +2760,18 @@ document.addEventListener("drop", (e) => {
   e.preventDefault(); dragDepth = 0; $("#dropzone").classList.add("hidden");
   uploadFiles([...e.dataTransfer.files]);
 });
-// Was der Server annimmt: PDF oder Bild (JPEG, PNG, TIFF). HEIC (iPhone-Fotos) nicht – Safari wandelt beim Auswählen
-// selbst in JPEG, beim Hineinziehen aus Fotos aber nicht
+// Was der Server annimmt: PDF oder Bild (JPEG, PNG, TIFF, seit 14.12.2026 auch HEIC/HEIF – iPhone-Fotos aus Fotos)
 const fileKind = (f) => {
   const n = f.name.toLowerCase();
   if (f.type === "application/pdf" || n.endsWith(".pdf")) return "pdf";
-  if (/^image\/(jpeg|png|tiff)$/.test(f.type) || /\.(jpe?g|png|tiff?)$/.test(n)) return "image";
-  if (/^image\/hei[cf]/.test(f.type) || /\.hei[cf]$/.test(n)) return "heic";
+  if (/^image\/(jpeg|png|tiff|hei[cf])$/.test(f.type) || /\.(jpe?g|png|tiff?|hei[cf])$/.test(n)) return "image";
   return "";
 };
 async function uploadFiles(all) {
   if (!all.length) return;
   const pdfs = all.filter((f) => fileKind(f) === "pdf"), images = all.filter((f) => fileKind(f) === "image");
-  const heic = all.filter((f) => fileKind(f) === "heic").length, other = all.length - pdfs.length - images.length - heic;
-  if (heic) toast(trn(heic, "1 HEIC-Foto übersprungen – bitte als JPEG senden (iPhone: Einstellungen › Kamera › Formate › „Maximale Kompatibilität“)",
-    "{n} HEIC-Fotos übersprungen – bitte als JPEG senden (iPhone: Einstellungen › Kamera › Formate › „Maximale Kompatibilität“)"), 7000);
-  else if (other) toast(trn(other, "1 Datei übersprungen – hochladen geht nur mit PDF oder Fotos (JPEG, PNG, TIFF)", "{n} Dateien übersprungen – hochladen geht nur mit PDF oder Fotos (JPEG, PNG, TIFF)"), 4500);
+  const other = all.length - pdfs.length - images.length;
+  if (other) toast(trn(other, "1 Datei übersprungen – hochladen geht nur mit PDF oder Fotos (JPEG, PNG, TIFF, HEIC)", "{n} Dateien übersprungen – hochladen geht nur mit PDF oder Fotos (JPEG, PNG, TIFF, HEIC)"), 4500);
   if (!pdfs.length && !images.length) { $("#file-input").value = ""; return; }
   // Im geöffneten Ordner bzw. bei gewähltem Tag: das Dokument bekommt diesen Tag und liegt damit dort
   const into = !state.trash && state.tag ? state.tag : null;
@@ -2786,6 +2838,7 @@ const HISTORY_FIELDS = () => ({
   restore: tr("Wiederhergestellt"), accepted: tr("Übernommen"),
   pages: tr("Seiten"), pages_edited: tr("Seiten geändert"), split: tr("Aufgeteilt in"), split_from: tr("Abgetrennt von"),
   blank_removed: tr("Leere Seiten entfernt"), pages_restored: tr("Seiten zurückgeholt"),
+  pdf_unlocked: tr("Mit hinterlegtem PDF-Passwort geöffnet"), separated: tr("Am Trennblatt geteilt in"),
 });
 function historyValue(field, v) {
   if (v == null || v === "") return "";
@@ -2919,7 +2972,7 @@ function fillCard(d) {
   $("#m-summary").classList.toggle("hidden", !d.summary);
   $("#m-summary-text").textContent = d.summary || "";
   $("#m-llm-hint").classList.toggle("hidden", !d.tags.some((t) => t.source === "llm"));
-  const src = { pdf: tr("Text aus PDF"), ocr: "OCR", client: tr("Text vom Gerät") }[d.text_source] || tr("kein Text");
+  const src = { pdf: tr("Text aus PDF"), ocr: "OCR", ocr_cloud: tr("OCR (Mistral)"), client: tr("Text vom Gerät") }[d.text_source] || tr("kein Text");
   $("#m-info").textContent = trn(d.page_count, "1 Seite", "{n} Seiten") + ` · ${src} · ${d.original_name || ""} · ` + tr("hinzugefügt {date}", { date: fmtDate(d.created_at) }) +
     (d.ext_from && !d.ext_pending ? " · " + tr("über Briefkasten „{name}“", { name: d.ext_from }) : "");
   $("#m-ext").classList.toggle("hidden", !d.ext_pending);
@@ -3516,13 +3569,30 @@ $("#s-smtp-save").onclick = async () => {
 };
 
 // Notizen am Dokument: wer, wann, Text; löschen eigene (oder mit Bearbeitungsrecht alle)
+// Notizen mit etwas Markdown (14.12.2026): **fett**, *kursiv* bzw. _kursiv_, `Code`, [Text](https://…), Adressen
+// mit http(s) als Link, Zeilen mit „- “/„* “ als Aufzählung. Erst ALLES escapen, dann nur diese Muster ersetzen;
+// Links nur http/https (kein javascript:). Gleiche Regeln in der App (NoteMarkdown.swift).
+function noteHtml(text) {
+  const keep = [];
+  const hold = (html) => `\u0000${keep.push(html) - 1}\u0000`;
+  const link = (url, label) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  let s = esc(text || "");
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => hold(link(u, t)));
+  s = s.replace(/https?:\/\/[^\s<\u0000]+[^\s<\u0000.,;:!?)]/g, (u) => hold(link(u, u)));
+  s = s.replace(/^([ \t]*)[-*] /gm, "$1• ");
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?![*\w])/gm, "$1<em>$2</em>");
+  s = s.replace(/(^|[^\w])_([^_\s][^_\n]*?)_(?!\w)/gm, "$1<em>$2</em>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[+i]);
+}
 async function renderNotes(d) {
   const box = $("#m-notes");
   document.querySelector(".note-add").classList.toggle("hidden", !!state.me?.demo);   // Demo: niemand schreibt für alle
   const list = await api(`/documents/${d.id}/notes`).catch(() => null);
   if (state.current?.id !== d.id) return;
   if (!list) { box.innerHTML = ""; return; }
-  box.innerHTML = list.length ? list.map((n) => `<div class="note"><p>${esc(n.text)}</p><span class="muted small">${esc(n.author || (n.mine ? tr("Ich") : tr("jemand")))} · ${esc(fmtDateTime(n.created_at))}${
+  box.innerHTML = list.length ? list.map((n) => `<div class="note"><p>${noteHtml(n.text)}</p><span class="muted small">${esc(n.author || (n.mine ? tr("Ich") : tr("jemand")))} · ${esc(fmtDateTime(n.created_at))}${
     n.mine || d.can_edit ? ` · <button class="linkish" data-note-del="${n.id}">${esc(tr("löschen"))}</button>` : ""}</span></div>`).join("")
     : `<p class="muted small" style="margin:2px 0 6px">${esc(tr("Noch keine Notizen."))}</p>`;
 }
@@ -3920,6 +3990,80 @@ function renderOcrLangs(st) {
     box.append(b);
   }
 }
+// PDF-Passwörter (14.12.2026): nur Bezeichnungen kommen zurück, nie die Passwörter
+async function loadPdfPasswords() {
+  const demo = !!state.me?.demo;
+  $("#s-pdfpw-add-row").classList.toggle("hidden", demo);
+  const list = await api("/settings/pdf-passwords");
+  $("#s-pdfpw-list").innerHTML = list.length ? list.map((x) => `<div class="list-row"><span>${esc(x.label)}</span><span class="muted small">${esc(tr("seit {date}", { date: fmtDate(x.created_at) }))}</span><span class="spacer"></span>${demo ? "" : `<button class="btn ghost danger" data-pdfpw="${x.id}">${esc(tr("Entfernen"))}</button>`}</div>`).join("")
+    : `<p class="muted small">${esc(tr("Noch keine PDF-Passwörter."))}</p>`;
+  for (const b of $("#s-pdfpw-list").querySelectorAll("[data-pdfpw]")) b.onclick = async () => {
+    await api(`/settings/pdf-passwords/${b.dataset.pdfpw}`, { method: "DELETE" }).catch((e) => toast(e.message));
+    loadPdfPasswords();
+  };
+}
+$("#s-pdfpw-add").onclick = async () => {
+  const label = $("#s-pdfpw-label").value.trim(), password = $("#s-pdfpw-pass").value;
+  if (!label || !password) { toast(tr("Bitte Bezeichnung und Passwort angeben")); return; }
+  try {
+    await api("/settings/pdf-passwords", json("POST", { label, password }));
+    $("#s-pdfpw-label").value = ""; $("#s-pdfpw-pass").value = "";
+    toast(tr("PDF-Passwort gespeichert"));
+    loadPdfPasswords();
+  } catch (e) { toast(e.message); }
+};
+// ---------- Zwei-Faktor-Anmeldung (14.12.2026, app/twofactor.py) ----------
+async function loadTwoFactor() {
+  const hide = !!state.me?.demo || !state.me?.id;          // Demo: gemeinsames Konto; Ersteinrichtung ohne Konto
+  $("#s-2fa").classList.toggle("hidden", hide);
+  if (hide) return;
+  const st = await api("/auth/2fa");
+  $("#s-2fa-state").textContent = st.enabled
+    ? tr("Eingeschaltet – beim Anmelden mit Passwort fragt Papigator zusätzlich nach dem Code. Noch {n} Wiederherstellungscodes.", { n: st.recovery_left })
+    : tr("Aus. Mit Zwei-Faktor-Anmeldung reicht ein erratenes Passwort nicht mehr zum Anmelden.");
+  $("#s-2fa-start").classList.toggle("hidden", st.enabled);
+  $("#s-2fa-on").classList.toggle("hidden", !st.enabled);
+  $("#s-2fa-enrol").classList.add("hidden");
+}
+function showRecoveryCodes(codes) {
+  $("#s-2fa-codes-list").textContent = codes.join("\n");
+  $("#s-2fa-codes").classList.remove("hidden");
+}
+$("#s-2fa-setup").onclick = async () => {
+  try {
+    const r = await api("/auth/2fa/setup", json("POST", { password: $("#s-2fa-pass").value }));
+    $("#s-2fa-pass").value = "";
+    $("#s-2fa-qr").src = r.qr; $("#s-2fa-secret").textContent = r.secret;
+    $("#s-2fa-start").classList.add("hidden"); $("#s-2fa-codes").classList.add("hidden");
+    $("#s-2fa-enrol").classList.remove("hidden"); $("#s-2fa-code").focus();
+  } catch (e) { toast(e.message); }
+};
+$("#s-2fa-enable").onclick = async () => {
+  try {
+    const r = await api("/auth/2fa/enable", json("POST", { code: $("#s-2fa-code").value }));
+    $("#s-2fa-code").value = "";
+    toast(tr("Zwei-Faktor-Anmeldung eingeschaltet"));
+    await loadTwoFactor();
+    showRecoveryCodes(r.recovery_codes);
+  } catch (e) { toast(e.message); }
+};
+$("#s-2fa-off").onclick = async () => {
+  try {
+    await api("/auth/2fa/disable", json("POST", { password: $("#s-2fa-off-pass").value, code: $("#s-2fa-off-code").value }));
+    $("#s-2fa-off-pass").value = ""; $("#s-2fa-off-code").value = "";
+    $("#s-2fa-codes").classList.add("hidden");
+    toast(tr("Zwei-Faktor-Anmeldung ausgeschaltet"));
+    loadTwoFactor();
+  } catch (e) { toast(e.message); }
+};
+$("#s-2fa-new-codes").onclick = async () => {
+  try {
+    const r = await api("/auth/2fa/recovery", json("POST", { password: $("#s-2fa-off-pass").value }));
+    $("#s-2fa-off-pass").value = "";
+    await loadTwoFactor();
+    showRecoveryCodes(r.recovery_codes);
+  } catch (e) { toast(e.message); }
+};
 async function loadOcrLangs() {
   renderOcrLangs(await api("/settings/ocr-languages"));
 }
@@ -4102,6 +4246,7 @@ function leaveSettings() { show("#main"); enterMain(); }
 $("#settings-back").onclick = () => { closeLayer("settings"); leaveSettings(); };
 $("#logout-btn").onclick = async () => {
   if (!confirm(tr("Wirklich abmelden? Danach musst du dich auf diesem Gerät neu anmelden."))) return;
+  forgetPersonal();
   await api("/auth/logout", { method: "POST" }).catch(() => {});
   showLogin();
 };
@@ -4122,7 +4267,7 @@ async function openSettings() {
   $("#s-name").value = me.display_name;
   renderMyAvatar();
   $("#s-pass").value = ""; $("#s-pass-old").value = "";
-  $("#s-pass-old-row").classList.toggle("hidden", me.is_admin);
+  $("#s-pass-old-row").classList.remove("hidden");   // seit 14.12.2026 auch für Admins nötig
   // Demo: gemeinsames Konto – Name, Passwort, Geräte und Freigaben sperrt der Server (app/demo.py)
   $("#s-demo-account").classList.toggle("hidden", !me.demo);
   for (const id of ["#s-account-edit", "#s-sessions-revoke", "#s-share-add-row", "#s-cal-sect", "#s-digest-sect"]) $(id).classList.toggle("hidden", !!me.demo);
@@ -4150,6 +4295,9 @@ async function openSettings() {
     : `<p class="muted small">${esc(tr("Niemand hat dir seinen Pot freigegeben."))}</p>`;
 
   // Geräte
+  loadPdfPasswords().catch(() => {});
+  loadTwoFactor().catch(() => {});
+  $("#s-separator").href = `/separator.pdf?lang=${LANG}`;
   const sessions = await api("/auth/sessions");
   $("#s-sessions").innerHTML = sessions.map((x) => `<div class="list-row"><span>${esc(x.label || tr("Gerät"))}${x.current ? ` <span class="muted small">${esc(tr("· dieses Gerät"))}</span>` : ""}</span><span class="muted small">${esc(x.ip || "")} · ${esc(tr("zuletzt {date}", { date: fmtDate(x.last_used) }))}</span><span class="spacer"></span>${x.current ? "" : `<button class="btn ghost danger" data-sid="${x.id}">${esc(tr("Abmelden"))}</button>`}</div>`).join("");
   for (const b of $("#s-sessions").querySelectorAll("button")) b.onclick = async () => { await api(`/auth/sessions/${b.dataset.sid}`, { method: "DELETE" }); openSettings(); };
@@ -4177,6 +4325,8 @@ async function openSettings() {
   $("#s-llm-restricted").checked = cfg.llm_tag_mode === "restricted";
   $("#s-return-window").checked = !!cfg.return_window;
   $("#s-blank-pages").checked = !!cfg.blank_pages;
+  $("#s-separator-pages").checked = cfg.separator_pages !== false;
+  renderCloudOcr(cfg);
   $("#s-llm-lang").value = cfg.llm_language === "en" ? "en" : "de";
   $("#s-ocr-langs").value = cfg.ocr_langs || "";
   $("#s-ocr-hint").textContent = (cfg.ocr_installed || []).length
@@ -4220,12 +4370,19 @@ async function openSettings() {
     for (const u of state.users) {
       const row = document.createElement("div"); row.className = "list-row";
       row.innerHTML = `<span>${esc(u.display_name)}</span><span class="muted small">${esc(u.username)}${u.is_admin ? " · Admin" : ""}</span><span class="spacer"></span>` +
-        `<button class="btn ghost" data-act="pw">${esc(tr("Passwort setzen"))}</button>` +
+        (u.id !== me.id ? `<button class="btn ghost" data-act="pw">${esc(tr("Passwort setzen"))}</button>` : "") +   // eigenes: unter Konto, mit dem alten
+        (u.two_factor && u.id !== me.id ? `<button class="btn ghost" data-act="2fa">${esc(tr("Zwei-Faktor zurücksetzen"))}</button>` : "") +
         (u.id !== me.id ? `<button class="btn ghost danger" data-act="del">${esc(tr("Löschen"))}</button>` : "");
-      row.querySelector('[data-act="pw"]').onclick = async () => {
+      if (row.querySelector('[data-act="pw"]')) row.querySelector('[data-act="pw"]').onclick = async () => {
         const pw = prompt(tr("Neues Passwort für {name} (mindestens 8 Zeichen). Alle Geräte dieses Nutzers werden abgemeldet.", { name: u.display_name }));
         if (!pw) return;
         try { await api(`/users/${u.id}`, json("PATCH", { password: pw })); toast(tr("Passwort gesetzt")); }
+        catch (e) { toast(tr("Fehler: {msg}", { msg: e.message }), 4000); }
+      };
+      const r2 = row.querySelector('[data-act="2fa"]');
+      if (r2) r2.onclick = async () => {
+        if (!confirm(tr("Zwei-Faktor-Anmeldung für {name} ausschalten? Danach reicht wieder das Passwort.", { name: u.display_name }))) return;
+        try { await api(`/users/${u.id}/2fa`, { method: "DELETE" }); toast(tr("Zwei-Faktor-Anmeldung zurückgesetzt")); openSettings(); }
         catch (e) { toast(tr("Fehler: {msg}", { msg: e.message }), 4000); }
       };
       const b = row.querySelector('[data-act="del"]');
@@ -4473,7 +4630,16 @@ $("#s-ai-save").onclick = async () => {
     llm_cloud_tag: $("#s-llm-cloud-tag").checked, llm_cloud_ask: $("#s-llm-cloud-ask").checked,
     return_window: $("#s-return-window").checked, llm_language: $("#s-llm-lang").value,
     blank_pages: $("#s-blank-pages").checked,
+    separator_pages: $("#s-separator-pages").checked,
+    cloud_ocr: $("#s-cloud-ocr").checked,
   };
+  // Cloud-OCR (14.12.2026): Einschalten nur nach ausdrücklicher Rückfrage – Scans gehen dann an Mistral
+  if (body.cloud_ocr && !$("#s-cloud-ocr").dataset.was
+      && !confirm(tr("Cloud-OCR einschalten? Scans ohne Textebene gehen dann zusätzlich an Mistral (api.eu.mistral.ai) – von allen Konten auf diesem Server, nicht aber Einwürfe über Briefkasten-Links."))) {
+    $("#s-cloud-ocr").checked = false; body.cloud_ocr = false;
+  }
+  const cloudKey = $("#s-cloud-ocr-key").value.trim();
+  if (cloudKey) body.cloud_ocr_key = cloudKey;
   for (const sfx of ["", "2"]) {
     const key = $(`#s-llm-key${sfx}`).value.trim();
     if (key) body[`llm_key${sfx}`] = key; else if (llmKeyDel[sfx]) body[`llm_key${sfx}`] = "";
@@ -4489,10 +4655,17 @@ $("#s-ai-save").onclick = async () => {
     } catch (e2) { toast(tr("Fehler: {msg}", { msg: e2.message }), 5000); return; }
   }
   renderLlmCloud(cfg);
+  renderCloudOcr(cfg);
   toast(tr("KI-Einstellungen gespeichert"));
   // KI an/aus: „Zu diesem Dokument fragen“ gleich passend zeigen
   api("/auth/me").then((me) => { state.me = me; }).catch(() => {});
 };
+function renderCloudOcr(cfg) {
+  $("#s-cloud-ocr").checked = !!cfg.cloud_ocr;
+  $("#s-cloud-ocr").dataset.was = cfg.cloud_ocr ? "1" : "";
+  $("#s-cloud-ocr-key").value = "";
+  $("#s-cloud-ocr-key").placeholder = cfg.cloud_ocr_key_set ? tr("Schlüssel gespeichert – leer lassen = unverändert") : tr("Mistral-API-Schlüssel");
+}
 $("#s-storage-save").onclick = async () => {
   await api("/settings", json("PATCH", {
     trash_days: Number($("#s-trash-days").value), duplicate_mode: $("#s-dup").value, thumb_width: Number($("#s-thumb").value),
@@ -4576,7 +4749,7 @@ async function renderContracts() {
 // Kündigungshelfer: Felder vorbelegen (Nummern aus den Vertragsdokumenten, eigene Angaben aus dem Browser)
 async function openCancelDialog(c) {
   let me = {};
-  try { me = JSON.parse(localStorage.getItem("bl.cancel.me") || "{}"); } catch {}
+  try { me = JSON.parse(localStorage.getItem(userKey("bl.cancel.me")) || "{}"); } catch {}
   $("#cx-from").value = me.name || state.me.display_name || "";
   $("#cx-from-addr").value = me.address || ""; $("#cx-place").value = me.place || "";
   $("#cx-to").value = c.sender; $("#cx-to-addr").value = ""; $("#cx-about").value = "";
@@ -4592,7 +4765,7 @@ async function openCancelDialog(c) {
 }
 function cancelBody(save) {
   const me = { name: $("#cx-from").value.trim(), address: $("#cx-from-addr").value.trim(), place: $("#cx-place").value.trim() };
-  try { localStorage.setItem("bl.cancel.me", JSON.stringify(me)); } catch {}
+  try { localStorage.setItem(userKey("bl.cancel.me"), JSON.stringify(me)); } catch {}
   return { from_name: me.name, from_address: me.address, place: me.place, to_name: $("#cx-to").value.trim(),
     to_address: $("#cx-to-addr").value.trim(), about: $("#cx-about").value.trim(), contract_number: $("#cx-contract").value.trim(),
     customer_number: $("#cx-customer").value.trim(), by_date: $("#cx-by").value || null, save };

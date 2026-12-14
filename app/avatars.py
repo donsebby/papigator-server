@@ -125,7 +125,9 @@ def _check_person(con, user: User, tag_id: int, edit: bool) -> None:
         raise HTTPException(404, "Person nicht gefunden")
     if edit:
         editable = [user.id, *[p for p, e in auth.partner_ids(con, user.id).items() if e]]
-        if not any(o in editable for o in owners):
+        t = con.execute("SELECT owner_id FROM tags WHERE id=?", (tag_id,)).fetchone()
+        base = [t["owner_id"]] if t and t["owner_id"] is not None else owners
+        if not any(o in editable for o in base):
             raise HTTPException(403, "Diese Person hat jemand anderes angelegt")
 
 

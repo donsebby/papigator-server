@@ -2,6 +2,7 @@
 import pytest
 
 ADMIN_ONLY = [
+    ("delete", "/users/1/2fa", None),
     ("patch", "/tags/1", {"name": "x"}),
     ("delete", "/tags/1", None),
     ("post", "/tags/merge", {"source_ids": [1], "target_id": 2}),

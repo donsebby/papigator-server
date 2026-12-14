@@ -26,6 +26,8 @@
     <h1>Papigator</h1>
     <input id="login-user" placeholder="Benutzername" autocomplete="username" required>
     <input id="login-pass" type="password" placeholder="Passwort" autocomplete="current-password" required>
+    <!-- Zwei-Faktor-Anmeldung (14.12.2026): erst sichtbar, wenn der Server nach dem Code fragt -->
+    <input id="login-code" class="hidden" inputmode="numeric" autocomplete="one-time-code" maxlength="40" placeholder="Code aus der Authentifizierungs-App">
     <button type="submit" class="primary">Anmelden</button>
     <p id="login-error" class="error hidden"></p>
     <!-- Anmelde-Dienst (OIDC, 30.11.2026, app/oidc.py): nur, wenn ein Admin ihn eingetragen hat -->
@@ -76,7 +78,7 @@
     <label class="btn primary" for="file-input" tabindex="0" role="button"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>Hochladen</label>
     <!-- PDFs und Fotos (Server macht aus Bildern eine PDF, mehrere Bilder = eine mehrseitige); am Handy bietet die
          Auswahl auch die Kamera an – ohne capture, sonst gäbe es nur die Kamera -->
-    <input id="file-input" type="file" accept="application/pdf,image/jpeg,image/png,image/tiff" multiple hidden>
+    <input id="file-input" type="file" accept="application/pdf,image/jpeg,image/png,image/tiff,image/heic,image/heif,.heic,.heif" multiple hidden>
     <button id="settings-btn" class="btn icon-btn" aria-label="Einstellungen"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/></svg></button>
   </header>
   <!-- Öffentliche Demo (Server mit PAPIGATOR_DEMO=1, /auth/me → demo) -->
@@ -465,6 +467,34 @@
             <button id="s-oidc-link" class="btn" type="button"></button>
             <button id="s-oidc-unlink" class="btn ghost hidden" type="button">Verknüpfung lösen</button>
           </div>
+          <!-- Zwei-Faktor-Anmeldung (14.12.2026, app/twofactor.py) -->
+          <div id="s-2fa" style="margin-top:12px">
+            <p class="muted small" style="margin:0 0 6px">Zwei-Faktor-Anmeldung</p>
+            <p id="s-2fa-state" class="muted small" style="margin:0 0 6px"></p>
+            <div id="s-2fa-start" class="row hidden">
+              <input id="s-2fa-pass" type="password" autocomplete="current-password" placeholder="Passwort zur Bestätigung">
+              <button id="s-2fa-setup" class="btn" type="button">Einschalten</button>
+            </div>
+            <div id="s-2fa-enrol" class="hidden">
+              <p class="muted small">Scanne den QR-Code mit deiner Authentifizierungs-App (z. B. Passwörter auf dem iPhone oder 1Password) und gib den angezeigten Code ein. Die iPhone-App fragt den Code ab Version 1.0.4 ab – ältere Versionen können sich danach nicht mehr anmelden.</p>
+              <img id="s-2fa-qr" alt="" width="180" height="180">
+              <p class="muted small">Schlüssel zum Abtippen: <code id="s-2fa-secret"></code></p>
+              <div class="row">
+                <input id="s-2fa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+                <button id="s-2fa-enable" class="primary" type="button">Bestätigen</button>
+              </div>
+            </div>
+            <div id="s-2fa-codes" class="hidden">
+              <p class="muted small">Wiederherstellungscodes – jetzt notieren oder ausdrucken. Jeder gilt einmal, falls das Handy fehlt. Sie werden nicht wieder angezeigt.</p>
+              <pre id="s-2fa-codes-list"></pre>
+            </div>
+            <div id="s-2fa-on" class="row hidden">
+              <input id="s-2fa-off-pass" type="password" autocomplete="current-password" placeholder="Passwort">
+              <input id="s-2fa-off-code" autocomplete="one-time-code" maxlength="40" placeholder="Code oder Wiederherstellungscode">
+              <button id="s-2fa-off" class="btn danger" type="button">Ausschalten</button>
+              <button id="s-2fa-new-codes" class="btn ghost" type="button">Neue Wiederherstellungscodes</button>
+            </div>
+          </div>
           <details id="s-delete" class="s-delete">
             <summary>Konto löschen …</summary>
             <p class="muted small">Löscht dein Konto mit allen deinen Dokumenten, Kontoumsätzen und Regeln endgültig – auch
@@ -610,6 +640,24 @@
         <div class="sect-body">
           <div id="s-inbox"></div>
           <p class="muted small">Scanner per FTP oder SMB auf den Eingangsordner zeigen (<code>inbox/&lt;Benutzername&gt;/</code>). Dateien werden alle paar Sekunden importiert; fehlgeschlagene landen in <code>_fehler/</code>.</p>
+          <!-- Trennblatt (14.12.2026): Stapel auf einmal scannen, Papigator teilt am QR-Blatt -->
+          <p class="muted small" id="s-separator-hint">Mehrere Briefe auf einmal scannen? Ein Trennblatt zwischen je zwei Dokumente legen – Papigator teilt den Scan dort und entfernt das Blatt.</p>
+          <div class="row"><a id="s-separator" class="btn" href="/separator.pdf" target="_blank" rel="noopener">Trennblatt drucken</a></div>
+        </div>
+      </details>
+      <!-- PDF-Passwörter je Konto (14.12.2026, app/pdfpass.py): verschlüsselt, nie wieder angezeigt -->
+      <details class="sect" id="s-pdfpw-sect">
+        <summary>PDF-Passwörter</summary>
+        <div class="sect-body">
+          <p class="muted small">Lohnabrechnungen oder Versicherungs-PDFs mit Passwort? Hinterlege es hier – Papigator öffnet
+            solche PDFs beim Eingang damit und legt sie ohne Passwort ab. Gilt nur für deine eigenen Dokumente; gespeichert
+            wird verschlüsselt und nie wieder angezeigt.</p>
+          <div id="s-pdfpw-list"></div>
+          <div class="row" id="s-pdfpw-add-row">
+            <input id="s-pdfpw-label" maxlength="60" placeholder="Wofür? z. B. Lohnabrechnung" autocomplete="off">
+            <input id="s-pdfpw-pass" type="password" maxlength="200" placeholder="Passwort" autocomplete="off">
+            <button id="s-pdfpw-add" class="btn" type="button">Hinzufügen</button>
+          </div>
         </div>
       </details>
       <details class="sect" id="s-export-sect">
@@ -1035,6 +1083,11 @@
           <div class="ocr-own hidden" id="s-ocr-own"></div>
           <p class="muted small hidden" id="s-ocr-source">Sprachen werden nur auf Klick von GitHub geladen (offizielle Tesseract-Dateien, mit Prüfsumme).</p>
           <label class="toggle"><input type="checkbox" id="s-blank-pages"> Leere Seiten beim Eingang entfernen (Rückseiten beim beidseitigen Scannen)</label>
+          <label class="toggle"><input type="checkbox" id="s-separator-pages"> Stapel am Trennblatt teilen (QR-Blatt aus Einstellungen → Scanner-Eingang)</label>
+          <!-- Cloud-OCR (14.12.2026, app/cloudocr.py): optional, Standard aus -->
+          <label class="toggle"><input type="checkbox" id="s-cloud-ocr"> Scans zusätzlich mit Mistral OCR lesen (Cloud, EU)</label>
+          <p class="muted small">Für Handschrift, Tabellen und schlechte Fotos. Scans ohne Textebene gehen dann an Mistral (api.eu.mistral.ai); die Erkennung hier läuft weiter, die Textebene im PDF bleibt. Eigener API-Schlüssel nötig. Einwürfe über Briefkasten-Links bleiben immer hier.</p>
+          <input id="s-cloud-ocr-key" type="password" autocomplete="off" maxlength="300" placeholder="Mistral-API-Schlüssel">
           <div class="row">
             <button id="s-ai-save" class="primary">Speichern</button>
             <button id="s-retag-failed" class="btn">Fehlgeschlagene nachtaggen</button>

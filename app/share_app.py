@@ -16,6 +16,16 @@ app = FastAPI(title="Papigator Freigaben", docs_url=None, redoc_url=None, openap
 app.include_router(share.public)
 
 
+@app.middleware("http")
+async def basic_headers(request, call_next):
+    """Wie im Hauptdienst (14.12.2026); Freigabe-Seiten setzen selbst strengere Werte (DENY, no-referrer)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
 @app.get("/s/_/ping", include_in_schema=False)
 def ping():
     """Lebenszeichen für Reverse-Proxy und Überwachung – verrät nichts über Links oder Dokumente."""

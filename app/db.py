@@ -539,6 +539,23 @@ CREATE INDEX IF NOT EXISTS idx_demo_uploads ON demo_uploads(user_id, at);
         # Web-App und iOS-App schicken beim Speichern ihre Oberflächensprache mit.
         if "lang" not in {r[1] for r in con.execute("PRAGMA table_info(digest_prefs)")}:
             con.execute("ALTER TABLE digest_prefs ADD COLUMN lang TEXT")
+        # PDF-Passwörter je Konto (14.12.2026, app/pdfpass.py): verschlüsselt, nur für eigene Eingänge
+        con.execute("""CREATE TABLE IF NOT EXISTS pdf_passwords (
+            id         INTEGER PRIMARY KEY,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            label      TEXT NOT NULL,
+            secret     TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')))""")
+        # Zwei-Faktor-Anmeldung (14.12.2026, app/twofactor.py): Geheimnis verschlüsselt, Wiederherstellungscodes gehasht
+        ucols = {r[1] for r in con.execute("PRAGMA table_info(users)")}
+        for col in ("totp_secret TEXT", "totp_pending TEXT", "totp_last INTEGER"):
+            if col.split()[0] not in ucols:
+                con.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        con.execute("""CREATE TABLE IF NOT EXISTS totp_recovery (
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash  TEXT NOT NULL,
+            used_at    TEXT,
+            PRIMARY KEY (user_id, code_hash))""")
         global _trigram
         _trigram = setup_trigram(con)
         con.execute("CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status)")

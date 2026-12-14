@@ -1564,6 +1564,28 @@ def test_document_notes(page):
     expect(page.locator("#m-notes")).to_contain_text("Noch keine Notizen")
 
 
+def test_document_notes_markdown_is_safe(page):
+    """Notizen mit etwas Markdown (14.12.2026): fett, kursiv, Code, http(s)-Links – aber nie fremdes HTML oder
+    javascript:-Links (Notizen schreiben auch andere, die das Dokument sehen)."""
+    page.locator(".card", has_text="Grundsteuer").first.click()
+    shown(page, "#detail")
+    page.fill("#m-note-text", "**Wichtig:** *Frist* `Az 12` [Portal](https://example.org/a?b=1&c=2)\n- Punkt\n"
+              "<img src=x onerror=\"window.__xss=1\"> [böse](javascript:window.__xss=2) <b>roh</b>")
+    page.click("#m-note-add")
+    note = page.locator("#m-notes .note p").first
+    expect(note.locator("strong")).to_have_text("Wichtig:")
+    expect(note.locator("em")).to_have_text("Frist")
+    expect(note.locator("code")).to_have_text("Az 12")
+    expect(note.locator("a")).to_have_count(1)
+    expect(note.locator("a")).to_have_attribute("href", "https://example.org/a?b=1&c=2")
+    expect(note).to_contain_text("• Punkt")
+    expect(note.locator("img, b")).to_have_count(0)
+    expect(note).to_contain_text("<b>roh</b>")
+    assert page.evaluate("window.__xss") is None
+    page.locator("#m-notes [data-note-del]").click()
+    expect(page.locator("#m-notes")).to_contain_text("Noch keine Notizen")
+
+
 def test_calendar_subscription(page):
     """Einstellungen → Kalender-Abo: Link erstellen, der Link liefert einen Kalender, abschalten."""
     page.click("#settings-btn")
@@ -1595,7 +1617,12 @@ def test_cancel_letter_dialog(page):
     with page.expect_download() as dl:
         page.click("#cx-pdf")
     assert dl.value.suggested_filename.startswith("Kuendigung_Stromwerk")
-    assert "Gartenweg" in page.evaluate("localStorage.getItem('bl.cancel.me')")
+    assert "Gartenweg" in page.evaluate("localStorage.getItem(userKey('bl.cancel.me'))")
+    # Abmelden: Adresse und „Zuletzt angesehen“ bleiben nicht für das nächste Konto im Browser (14.12.2026)
+    page.evaluate("localStorage.setItem(userKey('bl.lastseen'), JSON.stringify([{ id: 1, title: 'Befund' }]))")
+    page.once("dialog", lambda d: d.accept())                          # „Wirklich abmelden?“
+    page.evaluate("document.querySelector('#logout-btn').click()")   # Knopf liegt im Einstellungs-Dialog
+    page.wait_for_function("!Object.keys(localStorage).some((k) => /^bl\\.(lastseen|cancel)/.test(k))")
 
 
 def test_tiles_pages(page):
@@ -2096,6 +2123,16 @@ def test_blank_pages_setting_toggle(page):
     expect(page.locator("#s-blank-pages")).to_be_attached()
 
 
+def test_separator_sheet_setting_and_link(page):
+    """Trennblatt (14.12.2026): Schalter steht standardmäßig an, Druck-Link liefert das Blatt als PDF."""
+    page.click("#settings-btn")
+    expect(page.locator("#s-separator-pages")).to_be_checked()
+    link = page.locator("#s-separator")
+    expect(link).to_have_attribute("href", "/separator.pdf?lang=de")
+    r = page.request.get(link.get_attribute("href"))
+    assert r.status == 200 and r.headers["content-type"] == "application/pdf" and r.body()[:5] == b"%PDF-"
+
+
 def test_ocr_language_download(page):
     """OCR-Sprachen nachladen (08.12.2026): Auswahl mit Namen, Laden schaltet ein, Nachgeladene lassen sich entfernen."""
     import json
@@ -2138,3 +2175,101 @@ def test_ocr_language_download(page):
     expect(page.locator("#s-ocr-langs")).to_have_value("deu+eng")
     assert ("POST", "pol") in calls and ("DELETE", "pol") in calls
     page.unroute_all(behavior="ignoreErrors")
+
+
+def test_pdf_passwords_settings(page):
+    """Einstellungen → PDF-Passwörter (14.12.2026): hinzufügen (nur die Bezeichnung bleibt sichtbar), entfernen."""
+    page.click("#settings-btn")
+    page.locator("#s-pdfpw-sect summary").click()
+    expect(page.locator("#s-pdfpw-list")).to_contain_text("Noch keine PDF-Passwörter")
+    page.fill("#s-pdfpw-label", "Lohnabrechnung")
+    page.fill("#s-pdfpw-pass", "01011980")
+    page.click("#s-pdfpw-add")
+    expect(page.locator("#toast")).to_contain_text("PDF-Passwort gespeichert")
+    expect(page.locator("#s-pdfpw-list .list-row")).to_have_count(1)
+    expect(page.locator("#s-pdfpw-list")).to_contain_text("Lohnabrechnung")
+    expect(page.locator("#s-pdfpw-list")).not_to_contain_text("01011980")
+    expect(page.locator("#s-pdfpw-pass")).to_have_value("")
+    page.locator("#s-pdfpw-list [data-pdfpw]").click()
+    expect(page.locator("#s-pdfpw-list")).to_contain_text("Noch keine PDF-Passwörter")
+
+
+def test_two_factor_enrol_and_login(browser, server):
+    """Zwei-Faktor-Anmeldung (14.12.2026): in den Einstellungen einschalten (QR, Code, Wiederherstellungscodes),
+    danach fragt die Anmeldung nach dem Code. Eigenes Konto – die anderen Tests melden sich ohne Code an."""
+    import time as _t
+    import httpx
+    from app import twofactor
+    from conftest import PASSWORD as ADMIN_PW, USER as ADMIN
+    c = httpx.Client(base_url=server)
+    tok = c.post("/auth/login", json={"username": ADMIN, "password": ADMIN_PW}).json()["token"]
+    pw = "zwei-faktor-1"
+    c.post("/users", json={"username": "tfa-e2e", "display_name": "Toni", "password": pw},
+           headers={"Authorization": f"Bearer {tok}"}).raise_for_status()
+    kim = c.post("/auth/login", json={"username": "tfa-e2e", "password": pw}).json()["token"]
+    c.post("/whatsnew/seen", headers={"Authorization": f"Bearer {kim}"})
+    c.post("/onboarding/dismiss", headers={"Authorization": f"Bearer {kim}"})
+
+    ctx = browser.new_context(base_url=server, locale="de-DE")
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto("/app/")
+    pg.fill("#login-user", "tfa-e2e"); pg.fill("#login-pass", pw)
+    pg.click("#login-form button[type=submit]")
+    pg.wait_for_selector("#main:not(.hidden)")
+    expect(pg.locator("#login-code")).to_be_hidden()
+    pg.click("#settings-btn")
+    pg.locator("#s-account-sect > summary").click()
+    expect(pg.locator("#s-2fa-state")).to_contain_text("Aus.")
+    pg.fill("#s-2fa-pass", pw)
+    pg.click("#s-2fa-setup")
+    expect(pg.locator("#s-2fa-qr")).to_have_attribute("src", re.compile(r"^data:image/svg\+xml;base64,"))
+    secret = pg.locator("#s-2fa-secret").inner_text()
+    pg.fill("#s-2fa-code", "000000" if twofactor.code_at(secret, int(_t.time() // 30)) != "000000" else "111111")
+    pg.click("#s-2fa-enable")
+    expect(pg.locator("#toast")).to_contain_text("Code falsch oder abgelaufen")
+    pg.fill("#s-2fa-code", twofactor.code_at(secret, int(_t.time() // 30)))
+    pg.click("#s-2fa-enable")
+    expect(pg.locator("#s-2fa-codes")).to_be_visible()
+    codes = pg.locator("#s-2fa-codes-list").inner_text().split()
+    assert len(codes) == 10
+    expect(pg.locator("#s-2fa-state")).to_contain_text("Noch 10 Wiederherstellungscodes")
+    expect(pg.locator("#s-2fa-on")).to_be_visible()
+
+    # Neu anmelden: erst Passwort, dann der Code (hier ein Wiederherstellungscode – der App-Code des gleichen
+    # 30-Sekunden-Schritts wurde beim Einschalten schon verbraucht)
+    ctx.clear_cookies()
+    pg.goto("/app/")
+    pg.fill("#login-user", "tfa-e2e"); pg.fill("#login-pass", pw)
+    pg.click("#login-form button[type=submit]")
+    expect(pg.locator("#login-code")).to_be_visible()
+    expect(pg.locator("#login-error")).to_contain_text("Bitte den Code aus deiner Authentifizierungs-App eingeben")
+    pg.fill("#login-code", "999999")
+    pg.click("#login-form button[type=submit]")
+    expect(pg.locator("#login-error")).to_contain_text("Code falsch oder abgelaufen")
+    pg.fill("#login-code", codes[0])
+    pg.click("#login-form button[type=submit]")
+    pg.wait_for_selector("#main:not(.hidden)")
+    expect(pg.locator("#login-code")).to_be_hidden()
+    ctx.close()
+    assert not errors, errors
+    # Admin sieht es in der Nutzerliste und kann es zurücksetzen
+    users = c.get("/users", headers={"Authorization": f"Bearer {tok}"}).json()
+    assert [u["two_factor"] for u in users if u["username"] == "tfa-e2e"] == [True]
+
+
+def test_cloud_ocr_setting_asks_first(page):
+    """Cloud-OCR (14.12.2026): Standard aus; Einschalten fragt nach, „Abbrechen“ lässt es aus."""
+    sent = []
+    page.on("request", lambda r: sent.append(r.post_data_json) if r.method == "PATCH" and r.url.endswith("/settings") else None)
+    page.click("#settings-btn")
+    page.locator("#s-ai > summary").click()
+    expect(page.locator("#s-cloud-ocr")).not_to_be_checked()
+    expect(page.locator("#s-cloud-ocr-key")).to_have_attribute("placeholder", "Mistral-API-Schlüssel")
+    page.locator("#s-cloud-ocr").check()
+    page.once("dialog", lambda d: d.dismiss())
+    page.locator("#s-ai-save").click()
+    expect(page.locator("#toast")).to_contain_text("KI-Einstellungen gespeichert")
+    assert sent and sent[-1]["cloud_ocr"] is False
+    expect(page.locator("#s-cloud-ocr")).not_to_be_checked()

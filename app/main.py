@@ -39,7 +39,8 @@ async def same_origin_only(request: Request, call_next):
     Seiten ab, aber nicht andere Subdomains derselben Domain (z. B. fotos.… → papigator.…). Bearer-Token
     (App) und öffentliche /s/-Seiten sind nicht betroffen; Browser ohne Sec-Fetch-Site lassen wir durch."""
     if (request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.url.path.startswith("/s/")
-            and "authorization" not in request.headers and "papigator_token" in request.cookies
+            and not (request.headers.get("authorization") or "").lower().startswith("bearer ")
+            and "papigator_token" in request.cookies
             and request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none")):
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "Anfrage von einer anderen Seite abgelehnt"}, status_code=403)
@@ -69,6 +70,7 @@ app.include_router(yearly.router)
 from . import avatars  # noqa: E402  Profilbilder für Konten und Personen ohne Konto (25.11.2026)
 app.include_router(avatars.router)
 from . import history  # noqa: E402  Änderungsverlauf je Dokument (/documents/{id}/history, 30.11.2026)
+from . import splitting  # noqa: E402  Teilen (Seiten bearbeiten, Trennblatt)
 app.include_router(history.router)
 from . import oidc  # noqa: E402  Anmeldung über einen Anmelde-Dienst (/auth/oidc/…, /settings/oidc, 30.11.2026)
 app.include_router(oidc.router)
@@ -78,6 +80,11 @@ from . import updates  # noqa: E402  Hinweis auf neue Server-Versionen (25.11.20
 app.include_router(updates.router)
 from . import notes  # noqa: E402  Notizen am Dokument (25.11.2026)
 app.include_router(notes.router)
+from . import pdfpass  # noqa: E402  PDF-Passwörter je Konto (/settings/pdf-passwords, 14.12.2026)
+app.include_router(pdfpass.router)
+from . import twofactor  # noqa: E402  Zwei-Faktor-Anmeldung (/auth/2fa, 14.12.2026)
+from . import cloudocr  # noqa: E402  optionale Cloud-OCR (Mistral), Standard aus (14.12.2026)
+app.include_router(twofactor.router)
 from . import calfeed  # noqa: E402  Kalender-Abo für alle Fristen (25.11.2026)
 app.include_router(calfeed.router)
 from . import cancel  # noqa: E402  Kündigungshelfer (25.11.2026)
@@ -189,6 +196,7 @@ class LoginIn(BaseModel):
     username: str
     password: str
     label: Optional[str] = "Web"
+    code: Optional[str] = Field(None, max_length=40)   # Zwei-Faktor-Anmeldung: Code aus der App oder Wiederherstellungscode
 
 
 def client_ip(request: Request) -> str:
@@ -208,9 +216,15 @@ def do_login(body: LoginIn, request: Request, response: Response):
         wait = auth.login_locked(con, ip, body.username)
         if wait:
             raise HTTPException(429, f"Zu viele Fehlversuche – bitte {wait // 60 + 1} Minute(n) warten")
-        token = auth.login(con, body.username, body.password, body.label or "Web", ip)
+        token = auth.login(con, body.username, body.password, body.label or "Web", ip, body.code)
     if not token:
         raise HTTPException(401, "Benutzername oder Passwort falsch")
+    # 403 statt 401: die App bis 1.0.3 zeigt bei 401 nur „Nicht angemeldet“, bei 403 diesen Text
+    if token is auth.NEED_CODE:
+        raise HTTPException(403, "Zwei-Faktor-Anmeldung: bitte den Code aus der Authentifizierungs-App eingeben "
+                                 "(iPhone-App ab Version 1.0.4)", headers={"X-Papigator-2FA": "required"})
+    if token is auth.BAD_CODE:
+        raise HTTPException(403, "Code falsch oder abgelaufen", headers={"X-Papigator-2FA": "required"})
     response.set_cookie("papigator_token", token, max_age=365 * 86400, httponly=True, samesite="lax",
                         secure=is_https(request))
     return {"token": token}
@@ -269,7 +283,7 @@ def me(user: User = Depends(current_user)):
                 "WHERE p.from_user=?", (user.id,))
         ]
         needs_setup = con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
-        pq = con.execute("SELECT pay_qr, today_hidden, oidc_sub FROM users WHERE id=?", (user.id,)).fetchone()
+        pq = con.execute("SELECT pay_qr, today_hidden, oidc_sub, totp_secret FROM users WHERE id=?", (user.id,)).fetchone()
     return {
         "id": user.id, "username": user.username, "display_name": user.display_name,
         "is_admin": user.is_admin, "show_partner_in_overview": user.show_partner_in_overview,
@@ -280,6 +294,7 @@ def me(user: User = Depends(current_user)):
         # Eine KI darf Dokumente zum Fragen lesen: Web und App zeigen dann den Frage-Knopf im Dokument
         "can_ask": bool(llm.usable("ask")),
         "oidc_linked": bool(pq and pq["oidc_sub"]),   # mit dem Anmelde-Dienst verknüpft (app/oidc.py)
+        "two_factor": bool(pq and pq["totp_secret"]),  # Zwei-Faktor-Anmeldung an (app/twofactor.py)
     }
 
 
@@ -312,7 +327,9 @@ def update_me(body: SettingsIn, request: Request, user: User = Depends(current_u
     if body.password is not None and len(body.password) < MIN_PASSWORD:
         raise HTTPException(400, f"Das Passwort braucht mindestens {MIN_PASSWORD} Zeichen")
     with connect() as con:
-        if body.password and not user.is_admin:
+        # Auch Admins (14.12.2026): sonst reicht eine fremde, offene Sitzung, um das Passwort zu ändern und den
+        # Besitzer überall abzumelden. Die App 1.0.3 fragt Admins nicht danach – dort gibt es die Meldung unten.
+        if body.password:
             row = con.execute("SELECT password_hash FROM users WHERE id=?", (user.id,)).fetchone()
             if not body.current_password or not auth.verify_password(body.current_password, row["password_hash"]):
                 raise HTTPException(403, "Das aktuelle Passwort stimmt nicht")
@@ -372,10 +389,13 @@ def list_users(user: User = Depends(current_user)):
     sehen nur Admins; die Felder bleiben für ältere Apps da, aber leer."""
     with connect() as con:
         rows = [dict(r) for r in con.execute(
-            "SELECT id, username, display_name, is_admin, created_at FROM users ORDER BY id")]
+            "SELECT id, username, display_name, is_admin, created_at, totp_secret IS NOT NULL AS two_factor "
+            "FROM users ORDER BY id")]
+    for r in rows:
+        r["two_factor"] = bool(r["two_factor"])
     if not (user.is_admin or user.id == 0):
         for r in rows:
-            r.update(username="", is_admin=0, created_at=None)
+            r.update(username="", is_admin=0, created_at=None, two_factor=False)
     return rows
 
 
@@ -406,6 +426,8 @@ def update_user(user_id: int, body: UserPatch, request: Request, admin: User = D
         raise HTTPException(400, f"Das Passwort braucht mindestens {MIN_PASSWORD} Zeichen")
     if body.is_admin is False and user_id == admin.id:
         raise HTTPException(400, "Eigene Admin-Rechte entziehen geht nicht")
+    if body.password and user_id == admin.id:   # eigenes Passwort nur mit dem alten (Einstellungen → Konto)
+        raise HTTPException(400, "Das eigene Passwort bitte unter Einstellungen → Konto ändern")
     with connect() as con:
         if not con.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
             raise HTTPException(404, "Nutzer nicht gefunden")
@@ -510,10 +532,13 @@ def import_pdf(pdf_path: Path, owner_id: int, original_name: str, title: Optiona
 
     fields: weitere Spalten, die gleich mit angelegt werden (Übernahme aus Paperless-ngx: Datum, Absender, Art,
     llm_status) – in derselben Transaktion, damit der Worker das Dokument nie ohne sie sieht."""
+    # Prüfsumme der Datei, wie sie ankam (auch verschlüsselt) – dieselbe Lohnabrechnung noch einmal bleibt eine Dublette
+    sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+    # PDF mit Passwort: mit den hinterlegten Passwörtern des Besitzers öffnen (14.12.2026) – nie bei Briefkasten-Uploads
+    unlocked = ext_link_id is None and pdfpass.unlock(pdf_path, owner_id)
     problem = processing.pdf_problem(pdf_path)
     if problem:
         raise HTTPException(422, problem)
-    sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
     allow_dup = config.llm_config()["duplicate_mode"] == "allow"
     with connect() as con:
         dup = con.execute("SELECT id, owner_id, deleted_at FROM documents WHERE sha256=?", (sha,)).fetchone()
@@ -523,6 +548,10 @@ def import_pdf(pdf_path: Path, owner_id: int, original_name: str, title: Optiona
             # Gleiche Datei liegt in einem Pot, den der Hochladende nicht sieht: als eigenes Dokument
             # anlegen (ohne Prüfsumme, die ist schon vergeben) – sonst würde er fremde Daten übernehmen
             # oder über die Fehlermeldung von dem fremden Dokument erfahren.
+            allow_dup = True
+        if dup and not allow_dup and dup["deleted_at"] and not auth.can_edit(con, User(owner_id, "", "", False, False), dup["owner_id"]):
+            # Im Papierkorb eines Bestands, den der Hochladende nur lesen darf: nicht für den Besitzer zurückholen
+            # (das darf nur, wer schreiben darf) – als eigenes Dokument anlegen (14.12.2026)
             allow_dup = True
         if dup and not allow_dup:
             if dup["deleted_at"]:
@@ -542,27 +571,28 @@ def import_pdf(pdf_path: Path, owner_id: int, original_name: str, title: Optiona
             con.execute(f"UPDATE documents SET {', '.join(f'{k}=?' for k in extra)} WHERE id=?", (*extra.values(), doc_id))
         shutil.move(str(pdf_path), processing.doc_path(doc_id))
         set_tags(con, doc_id, tags or [])
+        if unlocked:
+            history.add(con, doc_id, None, "pdf_unlocked", actor="system")
     worker.wake()
     return doc_id
 
 
-# Fotos statt PDF (26.11.2026): JPEG/PNG/TIFF werden wie im Import-Ordner zu einer PDF; mehrere Bilder (gleiches
-# Formularfeld „file“ mehrfach) werden eine mehrseitige PDF. Erkannt wird am Dateianfang, nicht am Namen.
+# Fotos statt PDF (26.11.2026): JPEG/PNG/TIFF und seit 14.12.2026 HEIC/HEIF/AVIF werden wie im Import-Ordner zu einer
+# PDF; mehrere Bilder (gleiches Formularfeld „file“ mehrfach) werden eine mehrseitige PDF. Erkannt wird am Dateianfang.
 MAX_UPLOAD_IMAGES = 50
-HEIC_UNSUPPORTED = "HEIC wird nicht unterstützt – als JPEG senden"
 
 
 def sniff_upload(head: bytes, filename: str = "", content_type: str = "") -> str:
-    """'pdf' | 'image' | 'heic' | '' (unbekannt) – nach den ersten Bytes, PDF zur Not auch nach Name/Typ wie bisher."""
+    """'pdf' | 'image' | '' (unbekannt) – nach den ersten Bytes, PDF zur Not auch nach Name/Typ wie bisher."""
     if head[:3] == b"\xff\xd8\xff" or head[:8] == b"\x89PNG\r\n\x1a\n" or head[:4] in (b"II*\x00", b"MM\x00*"):
         return "image"
     if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
                                                b"mif1", b"msf1", b"avif"):
-        return "heic"
+        return "image"                         # HEIC/HEIF (pillow-heif), AVIF (Pillow)
     if b"%PDF-" in head[:1024]:
         return "pdf"
     if (filename or "").lower().endswith((".heic", ".heif")) or (content_type or "").lower() in ("image/heic", "image/heif"):
-        return "heic"
+        return "image"                         # Kopf nicht erkannt: kaputt → „Bild lässt sich nicht lesen“
     if (filename or "").lower().endswith(".pdf") or content_type == "application/pdf":
         return "pdf"   # wie bisher: was kaputt ist, meldet import_pdf (422)
     return ""
@@ -570,7 +600,7 @@ def sniff_upload(head: bytes, filename: str = "", content_type: str = "") -> str
 
 @app.post("/documents", status_code=201)
 async def upload(
-    file: list[UploadFile] = File(...),        # ein PDF oder ein bzw. mehrere Bilder (JPEG/PNG/TIFF)
+    file: list[UploadFile] = File(...),        # ein PDF oder ein bzw. mehrere Bilder (JPEG/PNG/TIFF/HEIC)
     title: Optional[str] = Form(None),
     text: Optional[str] = Form(None),          # OCR-Text vom Client (Vision), optional
     tags: Optional[str] = Form(None),          # Komma-getrennt
@@ -585,10 +615,8 @@ async def upload(
         head = f.file.read(1024)
         f.file.seek(0)
         kinds.append(sniff_upload(head, f.filename or "", f.content_type or ""))
-    if "heic" in kinds:
-        raise HTTPException(415, HEIC_UNSUPPORTED)
     if "" in kinds:
-        raise HTTPException(415, "Nur PDF oder Bilder (JPEG, PNG, TIFF)")
+        raise HTTPException(415, "Nur PDF oder Bilder (JPEG, PNG, TIFF, HEIC)")
     if len(file) > 1 and "pdf" in kinds:
         raise HTTPException(415, "Mehrere Dateien nur als Bilder – PDFs bitte einzeln hochladen")
     first = file[0]
@@ -1343,6 +1371,14 @@ def due_ics(doc_id: int, user: User = Depends(current_user)):
                     headers={"Content-Disposition": f'attachment; filename="frist-{doc_id}.ics"'})
 
 
+@app.get("/separator.pdf")
+def separator_sheet(lang: str = "de", user: User = Depends(current_user)):
+    """Trennblatt zum Ausdrucken (14.12.2026): zwischen zwei Dokumente legen, Stapel scannen – Papigator teilt dort."""
+    pdf = processing.separator_pdf("en" if lang.lower().startswith("en") else "de")
+    name = "Papigator-Separator.pdf" if lang.lower().startswith("en") else "Papigator-Trennblatt.pdf"
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
 @app.get("/documents/{doc_id}/file")
 def get_file(doc_id: int, download: bool = False, user: User = Depends(current_user)):
     """Standard: inline anzeigen (Browser-Viewer). Mit ?download=1 als Datei speichern."""
@@ -1372,7 +1408,7 @@ def reprocess(doc_id: int, rerun_ocr: bool = False, user: User = Depends(current
     with connect() as con:
         get_doc(con, doc_id, user, edit=True)
         if rerun_ocr:
-            con.execute("UPDATE documents SET text=NULL, text_source=NULL WHERE id=?", (doc_id,))
+            con.execute("UPDATE documents SET text=NULL, text_source=CASE WHEN text_source IN ('ocr','ocr_cloud') THEN 'ocr' END WHERE id=?", (doc_id,))
         # „Neu erkennen“ heißt ausdrücklich: auch von Hand Geändertes darf die KI neu setzen
         con.execute("UPDATE documents SET status='pending', llm_status=NULL, hand_fields=NULL WHERE id=?", (doc_id,))
     worker.wake()
@@ -1450,7 +1486,7 @@ def edit_pages(doc_id: int, body: PagesIn, user: User = Depends(current_user)):
             elif removed:
                 # Text kam vom Gerät (keine Textebene in der PDF): gelöschte Seiten stünden sonst weiter in Suche und
                 # „Frag Papigator“ – Text neu lesen lassen, ohne neue KI-Runde (llm_status 'keep', siehe worker.ocr_one)
-                con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=NULL, status='pending', "
+                con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=CASE WHEN text_source IN ('ocr','ocr_cloud') THEN 'ocr' END, status='pending', "
                             "llm_status=?, updated_at=datetime('now') WHERE id=?", (len(pages), _reread_llm(row), doc_id))
                 reread = True
             else:
@@ -1468,21 +1504,8 @@ def edit_pages(doc_id: int, body: PagesIn, user: User = Depends(current_user)):
             if reread:
                 worker.wake()
             return serialize(con, get_doc(con, doc_id, user), user)
-        new_ids = []
-        for n, pages in enumerate(parts, 1):
-            # Von außen Eingeworfenes bleibt gesperrt, bis jemand übernimmt – auch in den Teilen (keine Freigabe davor)
-            cur = con.execute(
-                "INSERT INTO documents(owner_id, title, original_name, ext_link_id, ext_from, ext_pending) "
-                "VALUES (?,?,?,?,?,?)",
-                (row["owner_id"], f"{row['title']} ({n}/{len(parts)})", row["original_name"],
-                 row["ext_link_id"], row["ext_from"], row["ext_pending"]))
-            new_id = cur.lastrowid
-            processing.write_pages(src, pages, processing.doc_path(new_id))
-            history.add(con, new_id, user.id, "split_from", None, row["title"])
-            new_ids.append(new_id)
         history.add(con, doc_id, user.id, "split", None, len(parts))
-        con.execute("UPDATE documents SET deleted_at=datetime('now') WHERE id=?", (doc_id,))
-        history.add(con, doc_id, user.id, "trash")
+        new_ids = splitting.split_document(con, row, parts, user.id)
         result = {"documents": [serialize(con, get_doc(con, i, user), user) for i in new_ids]}
     worker.wake()
     return result
@@ -1513,7 +1536,7 @@ def restore_pages(doc_id: int, user: User = Depends(current_user)):
             con.execute("UPDATE documents SET page_count=?, text=?, updated_at=datetime('now') WHERE id=?",
                         (pages, text, doc_id))
         else:
-            con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=NULL, status='pending', "
+            con.execute("UPDATE documents SET page_count=?, text=NULL, text_source=CASE WHEN text_source IN ('ocr','ocr_cloud') THEN 'ocr' END, status='pending', "
                         "llm_status=?, updated_at=datetime('now') WHERE id=?", (pages, _reread_llm(row), doc_id))
         history.add(con, doc_id, user.id, "pages_restored", before, pages)
         try:
@@ -1855,6 +1878,8 @@ def create_tag(body: TagIn, user: User = Depends(current_user)):
         # gemeinsame Kopie für alle sichtbar
         if parent is not None:
             owner = con.execute("SELECT owner_id FROM tags WHERE id=?", (parent,)).fetchone()["owner_id"]
+            if owner is not None and not auth.can_edit(con, user, owner):   # nur lesend freigegeben: nichts anlegen
+                raise HTTPException(403, "In diesem Ordner darfst du nichts anlegen")
         else:
             owner = None if user.is_admin else (user.id or None)
         tid = tagstore.resolve(con, owner, body.name, color=_tag_color(body.color), parent_id=parent,
@@ -1989,6 +2014,9 @@ class SettingsIn2(BaseModel):
     public_url: Optional[str] = None       # Adresse für Freigabe-Links, z. B. https://papigator.example.de
     return_window: Optional[bool] = None   # Online-Käufe: Rücksendefrist (14 Tage) als Frist eintragen
     blank_pages: Optional[bool] = None     # leere Seiten (Duplex-Rückseiten) beim Eingang entfernen
+    separator_pages: Optional[bool] = None  # Stapel am Papigator-Trennblatt (QR) teilen – Standard an
+    cloud_ocr: Optional[bool] = None       # Scans zusätzlich von Mistral OCR lesen lassen (app/cloudocr.py) – Standard aus
+    cloud_ocr_key: Optional[str] = Field(None, max_length=300)   # API-Schlüssel; "" löscht, wird nie zurückgegeben
     update_check: Optional[bool] = None     # nach neuen Papigator-Versionen suchen (GitHub-Release)
     llm_language: Optional[str] = None     # Sprache der KI-Texte (Titel, Zusammenfassung, neue Tags) und der Wochenübersicht: de | en
 
@@ -2007,7 +2035,7 @@ def get_settings(user: User = Depends(require_admin)):
             **{f"backup_{k}": v for k, v in backupmod.settings().items() if k in ("dir", "hour", "keep_days", "keep_weeks")},
             "public_url": _public_url(), "llm_paused_until": worker.paused_until(),
             "return_window": _setting_on("return_window"), "update_check": _update_check(),
-            "blank_pages": _setting_on("blank_pages"),
+            "blank_pages": _setting_on("blank_pages"), "separator_pages": _separators_on(), **_cloud_ocr(),
             "llm_language": cfg["language"]}
 
 
@@ -2067,6 +2095,16 @@ def _update_check() -> bool:
         return updates.enabled(con)
 
 
+def _cloud_ocr() -> dict:
+    with connect() as con:
+        return cloudocr.settings(con)
+
+
+def _separators_on() -> bool:
+    with connect() as con:
+        return get_setting(con, "separator_pages", "1") == "1"
+
+
 def _setting_on(key: str) -> bool:
     with connect() as con:
         return get_setting(con, key, "0") == "1"
@@ -2094,6 +2132,14 @@ def patch_settings(body: SettingsIn2, admin: User = Depends(require_admin)):
             set_setting(con, "return_window", "1" if body.return_window else "0")
         if body.blank_pages is not None:
             set_setting(con, "blank_pages", "1" if body.blank_pages else "0")
+        if body.separator_pages is not None:
+            set_setting(con, "separator_pages", "1" if body.separator_pages else "0")
+        if body.cloud_ocr is not None or body.cloud_ocr_key is not None:
+            if body.cloud_ocr_key and body.cloud_ocr_key.strip().startswith(security.PREFIX):
+                raise HTTPException(400, "Dieser Schlüssel lässt sich nicht speichern")
+            if body.cloud_ocr and not body.cloud_ocr_key and not cloudocr.settings(con)["cloud_ocr_key_set"]:
+                raise HTTPException(400, "Für die Cloud-OCR bitte zuerst einen API-Schlüssel eintragen")
+            cloudocr.save(con, body.cloud_ocr, body.cloud_ocr_key)
         if body.llm_language in ("de", "en"):
             set_setting(con, "llm_language", body.llm_language)
         if body.update_check is not None:
@@ -2499,6 +2545,10 @@ def create_rule(body: RuleIn, admin: User = Depends(require_admin)):
 @app.delete("/rules/{rule_id}", status_code=204)
 def delete_rule(rule_id: int, admin: User = Depends(require_admin)):
     with connect() as con:
+        r = con.execute("SELECT created_by FROM rules WHERE id=?", (rule_id,)).fetchone()
+        if r and r["created_by"] is not None and admin.id != 0 \
+                and r["created_by"] not in set(auth.visible_owner_ids(con, admin, "all")):
+            raise HTTPException(404, "Regel nicht gefunden")   # Personen-Regel eines Bestands, den ich nicht sehe
         con.execute("DELETE FROM rules WHERE id=?", (rule_id,))
 
 
@@ -2572,10 +2622,17 @@ async def no_stale_frontend(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/app"):
         response.headers["Cache-Control"] = "no-cache"
+    # Grundschutz für alle Antworten (14.12.2026): Typen nicht raten, nicht in fremde Seiten einbetten (die
+    # PDF-Ansicht ist ein iframe derselben Seite), keine Adressen an fremde Seiten weitergeben. Strengere Werte
+    # der Freigabe-Seiten (/s/…: DENY, no-referrer) bleiben.
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")   # sonst je nach System text/plain
+mimetypes.add_type("image/webp", ".webp")                         # schlanke Images ohne /etc/mime.types kennen es nicht
 app.mount("/app", StaticFiles(directory=str(Path(__file__).parent / "static"), html=True), name="static")
 
 

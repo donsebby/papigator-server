@@ -94,3 +94,21 @@ def test_more_letter_forms():
     # Frist- oder Zahlungszeile mit Wochentag ist kein Briefkopf „Ort, Datum“ (27.11.2026)
     assert date_from_text("Mahnung\nFällig am Dienstag, 25.11.2026") is None
     assert date_from_text("Mahnung\nRechnung vom 01.10.2026\nZahlbar am Montag, 03.11.2026") is None
+
+
+def test_date_search_stays_fast_on_one_huge_line():
+    """Eine einzige, riesige Zeile voller Daten (präpariertes PDF) braucht nicht mehr quadratisch lange – die Suche
+    läuft in einer offenen Schreib-Transaktion und hielt sonst alle anderen auf (14.12.2026)."""
+    import time
+    from app.processing import date_from_text
+    t = time.time()
+    date_from_text("01.02.2025 " * 12500 + "\nRechnungsdatum: 05.06.2025")
+    assert time.time() - t < 2
+
+
+def test_label_still_counts_at_the_end_of_a_long_line():
+    """Steht vor „Rechnungsdatum:“ eine sehr lange Zeile (Mail-Absatz, OCR ohne Umbrüche), zählt das Etikett weiter –
+    auch wenn im Text noch ein anderes Datum ohne Etikett vorkommt."""
+    from app.processing import date_from_text
+    text = "Lieferung am 01.03.2025 erfolgt. " + "Bla bla " * 60 + "Rechnungsdatum: 05.06.2025 Betrag 12,00 EUR"
+    assert date_from_text(text) == "2025-06-05"

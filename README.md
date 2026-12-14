@@ -108,7 +108,8 @@
 **Family and sharing**
 - Everyone has their own documents; share your whole collection with a partner, read-only or editable. Children and
   other people without an account get their own tag, filled by their first name.
-- Sign in with a password or your **identity provider** (OIDC, e.g. Pocket ID, Authentik, Keycloak).
+- Sign in with a password or your **identity provider** (OIDC, e.g. Pocket ID, Authentik, Keycloak); optional
+  **two-factor sign-in** with an authenticator app (TOTP) and one-time recovery codes.
 - **Share links** for people outside your network – a document, a selection, a folder or a saved search, optional
   password and expiry – and **upload boxes** where others can drop files for you. Served by a separate process on
   its own port, so the actual app never needs to face the internet.
@@ -116,7 +117,8 @@
 **Your data stays yours**
 - **Built-in backups**: nightly snapshots with hardlinks, retention, restore from the web app or CLI.
 - **Export** everything (or a selection) as ZIP with a `metadata.json`.
-- Nothing leaves your machine unless you configure it – cloud AI providers need an admin's explicit approval.
+- Nothing leaves your machine unless you configure it – cloud AI providers and the optional cloud OCR need an admin's
+  explicit approval.
 
 ## Quick start (Docker Compose)
 
@@ -247,7 +249,7 @@ web app; the setting stored in the database then wins.
 | Variable | Default | Description |
 |---|---|---|
 | `PAPIGATOR_SECRET_KEY` | – (required in Compose) | Master key for stored secrets. Without it the server creates `/data/.papigator.key`, which backups deliberately skip. |
-| `PAPIGATOR_TOKEN` | – (required in Compose) | Bootstrap token for the first-run setup; ignored once a user exists. |
+| `PAPIGATOR_TOKEN` | – (required in Compose) | Bootstrap token for the first-run setup (at least 16 random characters); ignored once a user exists. |
 | `PAPIGATOR_DATA` | `/data` | Data folder (database, PDFs, thumbnails). |
 | `PAPIGATOR_BACKUP` | `/backup` in the image | Backup target folder; empty disables backups. *Starting value.* |
 | `PAPIGATOR_UPDATE_CHECK` | `1` | Admins see a notice when a newer Papigator release exists (one anonymous request to the GitHub API at most twice a day). `0` turns it off. *Starting value.* |
@@ -290,10 +292,18 @@ every address outside your private network as *cloud* and sends no document text
 explicitly approves that host and enables it per task (recognition, questions). API keys are stored
 encrypted and only sent to the host they were entered for.
 
+**Cloud OCR (optional, off by default)**: for handwriting, tables or poor photos an admin can additionally let
+[Mistral OCR](https://docs.mistral.ai/) read scans (Settings → AI & recognition, own API key, EU endpoint
+`api.eu.mistral.ai`). Turning it on asks for confirmation first. Only scans without a usable text layer are sent;
+local OCR still runs and keeps the searchable text layer in the PDF, Mistral's text only replaces the text used for
+search and AI when it contains more. Uploads through mailbox links never go to the cloud. If the request fails, the
+local text stays.
+
 ## Scanner inbox and mail import
 
 - **Scanner (FTP/SMB)**: everything that lands in `data/inbox/<username>/` is imported for that user
-  (PDF, JPG, PNG, TIFF) and then removed; failed files move to `_fehler/`. Subfolders become tags
+  (PDF, JPG, PNG, TIFF, HEIC) and then removed; failed files move to `_fehler/`. A printed **separator sheet**
+  (Settings → Scanner inbox) between documents splits one scanned stack into separate documents. Subfolders become tags
   (`inbox/alex/House/Power/scan.pdf` gets the tag "Power" in the folder "House"); files directly in
   `inbox/` go to the first admin. Papigator has no FTP server of its own – point a separate FTP/SMB
   server (container or host service) at that folder and give it the same UID/GID as `PUID`/`PGID`.
@@ -419,9 +429,21 @@ stays in your network (use a VPN to reach it from outside).
   last admin has to make someone else admin first.
 - Passwords are stored with bcrypt; session and link tokens only as SHA-256 hashes; sessions expire
   after 90 days without use and can be revoked per device.
-- `GET /ping` needs no login and only reveals the version and whether the first-run setup is pending. All other API
-  endpoints, including `/health`, require a login. The interactive API docs (`/docs`, `/redoc`,
-  `/openapi.json`) are off unless you set `PAPIGATOR_API_DOCS=1`.
+- `GET /ping` needs no login and only reveals the version and whether the first-run setup is pending. Without a
+  login, but protected by a long secret in the address, also answer: share pages `/s/<token>`, invites
+  `/invites/<token>`, calendar feeds `/calendar/<token>.ics` and the identity-provider sign-in `/auth/oidc/…`; plus
+  `/auth/login` itself (including the two-factor code), the first-run setup (`POST /users` with the setup token, only
+  while no account exists) and the web app's static files under `/app/`. All other API endpoints, including
+  `/health`, require a login. The interactive API docs
+  (`/docs`, `/redoc`, `/openapi.json`) are off unless you set `PAPIGATOR_API_DOCS=1`.
+- Changing your own password needs the current one (admins too). An admin cannot reset their own password or
+  two-factor sign-in from the user list – that is done under Settings. Emergencies with no other admin, on the server:
+  - forgotten password: `python -m app.auth password <username>` (asks for the new one, signs out all devices)
+  - lost phone and recovery codes: `python -m app.twofactor off <username>`
+
+  Docker: `docker compose exec -u papigator papigator python -m app.auth password <username>`. Debian/Proxmox, as
+  root: `cd /opt/papigator/server && set -a && . /etc/papigator.env && set +a && setpriv --reuid=papigator
+  --regid=papigator --init-groups /opt/papigator/venv/bin/python -m app.auth password <username>`.
 - Papigator is made for one family or household on a server. Accounts don't see each other's documents unless
   shared, but a few things are shared across the server on purpose: display names and profile pictures (needed
   for sharing), and tag/folder names – someone who creates a tag with exactly the name of another person's hidden

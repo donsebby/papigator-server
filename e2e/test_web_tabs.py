@@ -395,11 +395,21 @@ def _ids(page) -> set:
     return set(page.evaluate("fetch('/documents?scope=all&limit=500').then(r => r.json()).then(d => d.map(x => x.id))"))
 
 
-def test_upload_photos_as_one_document_and_heic_hint(page):
-    """Fotos: die Auswahl nimmt PDF und Bilder; mehrere Fotos gehen in EINEM Aufruf (→ eine mehrseitige PDF), PDFs
-    einzeln; HEIC wird mit Hinweis übersprungen; Fehler des Servers stehen mit Text da."""
+def _heic(color) -> bytes:
+    import io
+    import pillow_heif
+    from PIL import Image
+    pillow_heif.register_heif_opener()
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), color).save(buf, "HEIF")
+    return buf.getvalue()
+
+
+def test_upload_photos_as_one_document_with_heic(page):
+    """Fotos: die Auswahl nimmt PDF und Bilder; mehrere Fotos – auch HEIC vom iPhone (14.12.2026) – gehen in EINEM
+    Aufruf (→ eine mehrseitige PDF), PDFs einzeln; anderes wird mit Hinweis übersprungen; Fehler stehen mit Text da."""
     from e2e.conftest import make_pdf
-    assert page.get_attribute("#file-input", "accept") == "application/pdf,image/jpeg,image/png,image/tiff"
+    assert "image/heic" in page.get_attribute("#file-input", "accept")
     posts = []
     page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/documents") else None)
     before = _ids(page)
@@ -407,23 +417,24 @@ def test_upload_photos_as_one_document_and_heic_hint(page):
         {"name": "seite1.jpg", "mimeType": "image/jpeg", "buffer": _jpeg("red")},
         {"name": "seite2.jpg", "mimeType": "image/jpeg", "buffer": _jpeg("green")},
         {"name": "brief.pdf", "mimeType": "application/pdf", "buffer": make_pdf("Brief zu den Fotos")},
-        {"name": "IMG_0003.HEIC", "mimeType": "image/heic", "buffer": b"\x00\x00\x00\x18ftypheic" + b"\x00" * 40},
+        {"name": "IMG_0003.HEIC", "mimeType": "image/heic", "buffer": _heic("blue")},
     ])
-    expect(page.locator("#toast")).to_contain_text(re.compile("Fotos als ein Dokument mit 2 Seiten|HEIC"))
+    expect(page.locator("#toast")).to_contain_text(re.compile("Fotos als ein Dokument mit 3 Seiten"))
     page.wait_for_function("document.querySelector('#file-input').value === ''")
-    assert len(posts) == 2, len(posts)                             # 1× PDF, 1× beide Fotos – das HEIC gar nicht
+    assert len(posts) == 2, len(posts)                             # 1× PDF, 1× alle drei Fotos
     new = _ids(page) - before
     assert len(new) == 2, new
     pages = sorted(len(re.findall(rb"/Type\s*/Page\b", page.request.get(f"/documents/{d}/file").body())) for d in new)
-    assert pages == [1, 2], pages                                  # die Fotos: eine PDF mit zwei Seiten
-    # Fehler vom Server mit Text (hier: dasselbe Foto noch einmal = Dublette)
+    assert pages == [1, 3], pages                                  # die Fotos: eine PDF mit drei Seiten
+    # Fehler vom Server mit Text (hier: dieselben Fotos noch einmal = Dublette)
     page.set_input_files("#file-input", files=[{"name": "seite1.jpg", "mimeType": "image/jpeg", "buffer": _jpeg("red")},
-                                               {"name": "seite2.jpg", "mimeType": "image/jpeg", "buffer": _jpeg("green")}])
-    expect(page.locator("#toast")).to_contain_text("2 Fotos:")
-    # Nur HEIC: Hinweis, kein Aufruf
+                                               {"name": "seite2.jpg", "mimeType": "image/jpeg", "buffer": _jpeg("green")},
+                                               {"name": "IMG_0003.HEIC", "mimeType": "image/heic", "buffer": _heic("blue")}])
+    expect(page.locator("#toast")).to_contain_text("3 Fotos:")
+    # Anderes (Text): Hinweis, kein Aufruf
     n = len(posts)
-    page.set_input_files("#file-input", files=[{"name": "IMG_0004.HEIC", "mimeType": "image/heic", "buffer": b"\x00" * 50}])
-    expect(page.locator("#toast")).to_contain_text("Maximale Kompatibilität")
+    page.set_input_files("#file-input", files=[{"name": "notiz.txt", "mimeType": "text/plain", "buffer": b"x"}])
+    expect(page.locator("#toast")).to_contain_text("HEIC")
     assert len(posts) == n
     for doc in new:
         page.evaluate(f"fetch('/documents/{doc}?permanent=true', {{ method: 'DELETE' }})")

@@ -68,6 +68,9 @@ def test_llm_amount_not_in_text_is_dropped_rest_stays(admin):
     assert row["amount"] is None and row["currency"] is None
     assert row["title"] == "Rechnung Becker" and row["sender"] == "Becker"
     assert row["doc_kind"] == "rechnung" and row["direction"] == "out" and row["tax_35a"] == 324.87
+    # § 35a-Anteil, der nicht im Text steht, fällt weg (landet sonst im Steuer-Paket)
+    d2 = admin.upload("Handwerker Becker\nRechnung 2\nGesamt 80,00 €", "Rechnung 2").json()["id"]
+    assert _apply(d2, {"title": "Rechnung Becker", "tax_35a": 999.0})["tax_35a"] is None
     # richtig erkannt: steht im Text
     row = _apply(d, {"amount": "547,88", "currency": "EUR"})
     assert row["amount"] == 547.88 and row["currency"] == "EUR"

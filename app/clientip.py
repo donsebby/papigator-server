@@ -36,7 +36,7 @@ def client_ip(request: Request) -> str:
     peer = request.client.host if request.client else ""
     if not peer or not _trusted(peer):
         return peer or ""
-    fwd = request.headers.get("x-forwarded-for")
+    fwd = ", ".join(request.headers.getlist("x-forwarded-for"))   # alle Zeilen, nicht nur die erste
     if fwd:
         chain = [p.strip() for p in fwd.split(",") if p.strip()]
         for ip in reversed(chain):

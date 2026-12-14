@@ -7,6 +7,8 @@ httpx>=0.27
 ocrmypdf>=16.0
 bcrypt>=4.0
 pillow>=11
+pillow-heif>=1.0      # iPhone-Fotos (HEIC/HEIF) annehmen (14.12.2026)
+zxing-cpp>=3.0        # Trennblatt: QR-Code erzeugen und auf gescannten Seiten finden (14.12.2026)
 cryptography>=42
 zeroconf>=0.132
 # opentelemetry-api 1.46.0 (04.12.2026) änderte get_logger() – FastAPIs eingebaute Telemetrie wirft dann bei JEDER

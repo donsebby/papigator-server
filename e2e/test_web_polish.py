@@ -415,4 +415,4 @@ def test_today_extra_cards_last_seen_and_week(page):
         page.evaluate("fetch('/auth/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, "
                       "body: JSON.stringify({ today_hidden: [] }) })")
         page.evaluate(f"fetch('/documents/{doc}?permanent=true', {{ method: 'DELETE' }})")
-        page.evaluate("localStorage.removeItem('bl.lastseen'); localStorage.setItem('bl.mode', 'tiles')")
+        page.evaluate("localStorage.removeItem(userKey('bl.lastseen')); localStorage.setItem('bl.mode', 'tiles')")

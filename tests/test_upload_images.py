@@ -1,4 +1,4 @@
-"""Fotos hochladen: JPEG/PNG/TIFF werden zur PDF (mehrere Bilder = mehrseitig), HEIC wird klar abgelehnt."""
+"""Fotos hochladen: JPEG/PNG/TIFF/HEIC werden zur PDF (mehrere Bilder = mehrseitig)."""
 import io
 
 from PIL import Image
@@ -70,11 +70,29 @@ def test_exif_rotation_applied(admin):
     assert float(box.height) > float(box.width)
 
 
-def test_heic_rejected_with_clear_message(admin):
+def _heic() -> bytes:
+    import io
+    import pillow_heif
+    from PIL import Image
+    pillow_heif.register_heif_opener()
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(buf, "HEIF")
+    return buf.getvalue()
+
+
+def test_heic_becomes_pdf(admin):
+    """iPhone-Fotos (HEIC) werden wie JPEG zur PDF, auch zusammen mit anderen Fotos (14.12.2026)."""
+    r = admin.post("/documents", files=[("file", ("IMG_0002.HEIC", _heic(), "image/heic")),
+                                        ("file", ("b.jpg", _img("JPEG"), "image/jpeg"))])
+    assert r.status_code == 201, r.text
+    from app import processing
+    assert processing.page_count(processing.doc_path(r.json()["id"])) == 2
+
+
+def test_broken_heic_is_unreadable(admin):
     heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
     r = admin.post("/documents", files={"file": ("IMG_0002.HEIC", heic, "image/heic")})
-    assert r.status_code == 415
-    assert r.json()["detail"] == "HEIC wird nicht unterstützt – als JPEG senden"
+    assert r.status_code == 422 and r.json()["detail"] == "Bild lässt sich nicht lesen"
 
 
 def test_unknown_and_broken_files(admin):
@@ -118,3 +136,16 @@ def test_no_file_descriptor_leak(admin):
     for i in range(30):
         assert admin.post("/documents", files={"file": (f"f{i}.png", _img("PNG", (i * 8, 255 - i * 8, 0)), "image/png")}).status_code == 201
     assert len(os.listdir("/dev/fd")) - before < 5
+
+
+def test_heic_in_scanner_inbox(admin):
+    """Auch der Scanner-/Eingangsordner nimmt HEIC an (Fotos per AirDrop/Freigabe in den Ordner gelegt)."""
+    from app import config, inbox
+    d = config.INBOX_DIR / "alex"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "IMG_0003.heic").write_bytes(_heic())
+    files = list(inbox._files(d, True))
+    assert [f.name for f, _ in files] == ["IMG_0003.heic"]
+    for f, parts in files:
+        inbox._import(f, admin.id, parts)
+    assert [x["original_name"] for x in admin.get("/documents").json()] == ["IMG_0003.heic"]

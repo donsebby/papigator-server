@@ -1,5 +1,51 @@
 # Changelog
 
+## 2026.12.14
+
+- Two-factor sign-in (optional, per account): Settings → Account & devices → turn on, scan the QR code with an
+  authenticator app, confirm a code and note the ten recovery codes. Sign-in with a password then also asks for the
+  code (web, and the iPhone app from 1.0.4). Wrong codes count like wrong passwords; admins can reset it for an
+  account. Sign-in through an identity provider (OIDC) is not affected
+- Cloud OCR (optional, off by default): an admin can additionally let Mistral OCR (EU) read scans without a text
+  layer, with an own API key – helps with handwriting, tables and poor photos. Local OCR keeps running; uploads
+  through mailbox links always stay local
+- Separator sheet: print it under Settings → Scanner inbox, put it between documents and scan the whole stack at
+  once – Papigator splits the scan at each sheet and removes the sheet (and its blank back). Tags from the inbox folder
+  stay on every part. On by default; switch it off under Settings → AI & recognition
+- PDF passwords: each account can save the passwords of its protected PDFs (payslips, insurance letters) under
+  Settings → PDF passwords. Papigator opens such PDFs on arrival and stores them without a password. Saved encrypted,
+  never shown again, never tried on uploads through mailbox links
+- iPhone photos in HEIC format are accepted (web upload, scanner folder, mail)
+- Notes support a little Markdown: **bold**, *italic*, `code`, links and “- ” lists
+- iOS app: search inside a PDF (magnifier in the full-screen view, when the PDF has text)
+- “What’s new” in the iOS app shows “Edit pages” (app 1.0.3); “What’s new?” in the settings shows the newest
+  edition that has cards for the web or the app
+- “What’s new” got new animations that match each card (separator sheet, two-factor code, locked PDF, photo to PDF,
+  editing pages, history, checklist and more) instead of reusing the same few pictures; older iPhone apps get a
+  picture they already know
+- Security: the web app and API send `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and
+  `Referrer-Policy: same-origin`. If two-factor secrets cannot be decrypted (backup restored with a different
+  `PAPIGATOR_SECRET_KEY`), recovery codes still work instead of the sign-in failing
+- Mail import: HTML mails are converted to text in a single pass with a size cap (some crafted mails could keep
+  the server busy for a long time)
+- Security review (December 2026), hardening throughout:
+  - Changing your own password now needs the current one for admins too; an admin can no longer reset their own
+    password or two-factor sign-in from the user list. Emergencies on the server: `python -m app.auth password
+    <username>` and `python -m app.twofactor off <username>` (see README)
+  - The setup token must have at least 16 characters while no account exists; sign-in answers take the same time
+    for unknown names; cross-site protection and client-IP detection behind proxies are stricter
+  - Sharing between accounts: read-only partners can no longer create folders in, or restore from the trash of,
+    someone else's collection; history and person photos follow the same visibility rules as notes
+  - Untrusted files: blank-page and separator detection render pages at a fixed size; temporary files no longer
+    keep file handles open; the scanner folder never writes through symbolic links; date detection without AI
+    stays fast on unusual text; new user names are checked for look-alike characters
+  - Note for iPhone users: app versions up to 1.0.3 have no "current password" field for admins – until the next app
+    update, admins change their own password in the web app
+  - AI: the § 35a share is only taken when the amount appears in the document
+  - The web app keeps recently viewed titles and the cancellation helper's address per account and clears them
+    when signing out
+  - Debian/Proxmox installer: the public share service gets no write access to the backups
+
 ## 2026.12.12
 
 - Edit pages: rotate, delete or split a document into several (web and iOS app). Split-off parts are recognized

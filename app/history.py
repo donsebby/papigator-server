@@ -69,7 +69,10 @@ def document_history(doc_id: int, user: User = Depends(current_user)):
     from .main import get_doc   # späte Bindung: main bindet diesen Router ein
     with connect() as con:
         row = get_doc(con, doc_id, user)
-        names = {r["id"]: r["display_name"] for r in con.execute("SELECT id, display_name FROM users")}
+        from . import due
+        known = due.known_user_ids(con, user)   # wie bei Notizen/Zuständigen: fremde Mitleser bleiben ungenannt
+        names = {r["id"]: r["display_name"] for r in con.execute("SELECT id, display_name FROM users")
+                 if known is None or r["id"] in known}
         out = []
         for r in con.execute("SELECT * FROM document_history WHERE document_id=? ORDER BY id DESC", (doc_id,)):
             old, new = r["old"], r["new"]

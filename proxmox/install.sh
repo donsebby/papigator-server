@@ -130,18 +130,19 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=$DATA $BACKUP
+ReadWritePaths=$6
 $5
 
 [Install]
 WantedBy=multi-user.target
 EOF
 }
-unit papigator "Papigator" app.main:app 8000 ""
+unit papigator "Papigator" app.main:app 8000 "" "$DATA $BACKUP"
+# The internet-facing share service never touches the backups (14.12.2026): no write access there
 unit papigator-share "Papigator public share pages (/s/ only)" app.share_app:app 8001 \
   "# accepts files from strangers (upload boxes): limit memory and processes
 MemoryMax=768M
-TasksMax=64"
+TasksMax=64" "$DATA"
 
 # 7. Update command for later
 install -m 755 "$APP/server/proxmox/install.sh" /usr/local/sbin/papigator-update 2>/dev/null \

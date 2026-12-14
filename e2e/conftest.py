@@ -52,7 +52,7 @@ def _free_port() -> int:
 def server():
     data = Path(tempfile.mkdtemp(prefix="papigator-e2e-"))
     port = _free_port()
-    env = {**os.environ, "PAPIGATOR_DATA": str(data / "data"), "PAPIGATOR_TOKEN": "boot-e2e",
+    env = {**os.environ, "PAPIGATOR_DATA": str(data / "data"), "PAPIGATOR_TOKEN": "boot-e2e-for-tests",
            "PAPIGATOR_INBOX": str(data / "inbox"), "PAPIGATOR_BACKUP": str(data / "backup"),
            "PAPIGATOR_UPDATE_CHECK": "0",   # keine echten Anfragen an GitHub; die Meldung testet test_update_banner
            "PAPIGATOR_DISCOVERY": "0"}      # kein Bonjour aus den Browser-Tests
@@ -88,7 +88,7 @@ def server():
 def _seed(base: str) -> None:
     c = httpx.Client(base_url=base)
     c.post("/users", json={"username": USER, "display_name": "Alex", "password": PASSWORD},
-           headers={"Authorization": "Bearer boot-e2e"}).raise_for_status()
+           headers={"Authorization": "Bearer boot-e2e-for-tests"}).raise_for_status()
     tok = c.post("/auth/login", json={"username": USER, "password": PASSWORD}).json()["token"]
     h = {"Authorization": f"Bearer {tok}"}
     c.post("/whatsnew/seen", headers=h).raise_for_status()   # Tour gesehen – sonst läge sie über jedem Test
