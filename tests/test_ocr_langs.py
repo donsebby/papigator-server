@@ -43,8 +43,10 @@ def test_settings_reject_missing_language(admin, monkeypatch):
 def test_language_list_expires(monkeypatch):
     """Ein nachinstalliertes Sprachpaket erscheint ohne Neustart (höchstens LANGS_TTL Sekunden später)."""
     import subprocess
+    import time
     monkeypatch.setattr(processing, "_installed_langs", ["deu"])
-    monkeypatch.setattr(processing, "_installed_at", 0.0)
+    # Nicht 0.0: monotonic() zählt ab Systemstart, eine frische CI-Maschine läuft evtl. noch keine LANGS_TTL Sekunden.
+    monkeypatch.setattr(processing, "_installed_at", time.monotonic() - processing.LANGS_TTL - 1)
     out = subprocess.CompletedProcess([], 0, stdout="List of available languages (3):\ndeu\nfra\nosd\n", stderr="")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: out)
     assert processing.installed_ocr_langs() == ["deu", "fra"]
