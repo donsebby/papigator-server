@@ -6,7 +6,7 @@ Konten, die es beim Einführen schon gab, bekommen „0“ (kennen die App, die 
 
 Inhalte stehen nur hier. Für einen neuen Stand oben in RELEASES eine Ausgabe ergänzen (id: Datum, aufsteigend sortierbar).
 `anim` wählt die Animation im Client (unbekannte zeigen ein schlichtes Bild), `only` beschränkt eine Karte auf "ios" oder
-"web". In der Demo gibt es nur die Tour (Besucher sind jeden Tag neu).
+"web", `ios_since` auf iPhone-Apps ab diesem Build (Funktion, die ältere Apps nicht haben). In der Demo gibt es nur die Tour (Besucher sind jeden Tag neu).
 """
 import re
 from typing import Optional
@@ -39,8 +39,25 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
-    # Nur Web: die App-Karten (Suche im PDF, Code bei der Anmeldung) kommen in eine eigene Ausgabe, sobald App 1.0.4
-    # im Store ist – sonst sähen Nutzer der Store-App 1.0.3 Funktionen, die ihre App noch nicht hat
+    # App 1.0.4 seit 15.12.2026 im Store: eigene App-Ausgabe (wie „2026-12-13“). `ios_since`: ältere Apps (1.0.3) bekommen
+    # die Karten nicht; steht sonst nichts an, zeigen sie nichts und merken nichts als gesehen – nach dem Update kommt sie.
+    # Web bekommt hier keine Karte und zeigt nichts.
+    {"id": "2026-12-15", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        {"anim": "search", "only": "ios", "ios_since": 73,
+         "de": ("Suchen im PDF", "Dokument groß öffnen, oben auf die Lupe tippen und ein Wort eingeben – Papigator "
+                                 "springt von Fundstelle zu Fundstelle."),
+         "en": ("Search inside PDFs", "Open a document full screen, tap the magnifying glass at the top and type a word – "
+                "Papigator jumps from match to match.")},
+        {"anim": "twofactor", "only": "ios", "ios_since": 73,
+         "de": ("Code bei der Anmeldung", "Hast du die Zwei-Faktor-Anmeldung eingeschaltet, fragt jetzt auch die App nach "
+                                          "dem Code aus deiner Authentifizierungs-App."),
+         "en": ("Sign-in code", "If you turned on two-factor sign-in, the app now also asks for the code from your "
+                "authenticator app.")},
+        {"anim": "notes", "only": "ios", "ios_since": 73,
+         "de": ("Notizen mit Format", "Notizen zeigen **fett**, *kursiv*, Links und Listen jetzt auch in der App."),
+         "en": ("Formatted notes", "Notes now show **bold**, *italic*, links and lists in the app too.")},
+    ]},
+    # Nur Web: die App-Karten stehen in „2026-12-15“ (erst nach App 1.0.4 im Store)
     {"id": "2026-12-14", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
         {"anim": "separator", "only": "web", "de": ("Stapel auf einmal scannen", "Trennblatt ausdrucken (Einstellungen → "
                                                "Scanner-Eingang), zwischen die Briefe legen, alles in einem Rutsch scannen – "
@@ -218,6 +235,8 @@ def _cards(items, client: str, lang: str, build: Optional[int] = None) -> list[d
     for c in items:
         if c.get("only") and c["only"] != client:
             continue
+        if client == "ios" and build is not None and build < c.get("ios_since", 0):
+            continue   # Funktion gibt es in dieser App noch nicht
         title, text = c.get(lang) or c["de"]
         out.append({"anim": _anim(c["anim"], client, build), "title": title, "text": text})
     return out
@@ -254,7 +273,7 @@ def whatsnew(client: str = "web", lang: str = "de", show: Optional[str] = None,
         # auf Wunsch die neueste Ausgabe mit Karten für diesen Client (eine reine App-Ausgabe ließe das Web sonst leer),
         # sonst alles seit der zuletzt gesehenen
         if show == "news":
-            rel = next(([r] for r in RELEASES if _cards(r["cards"], client, lang)), RELEASES[:1])
+            rel = next(([r] for r in RELEASES if _cards(r["cards"], client, lang, build)), RELEASES[:1])
         else:
             rel = [r for r in RELEASES if _key(r["id"]) > _key(seen)] or RELEASES[:1]
         cards = [c for r in rel for c in _cards(r["cards"], client, lang, build)][:8]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026.12.15
+
+- “What's new” in the iPhone app 1.0.4: search inside PDFs, sign-in code and formatted notes. Older
+  apps don't get these cards and see them after the update
+
 ## 2026.12.14
 
 - Two-factor sign-in (optional, per account): Settings → Account & devices → turn on, scan the QR code with an
