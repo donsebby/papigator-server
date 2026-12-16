@@ -46,7 +46,7 @@ jobs:
   installer:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    container: debian:trixie
+    container: mirror.gcr.io/library/debian:trixie  # Docker Hub rate-limits GitHub's runners
     steps:
       - uses: actions/checkout@v4
         with:

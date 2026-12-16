@@ -9,8 +9,12 @@
 # Data lives in /data, backups in /backup. The container starts as root only long enough to make
 # sure both folders belong to the service user (PUID/PGID, default 1000), then drops privileges.
 
+# CI pulls the same base image through Google's Docker Hub mirror (Docker Hub rate-limits GitHub's runners):
+#   --build-arg BASE_IMAGE=mirror.gcr.io/library/python:3.12-slim-trixie
+ARG BASE_IMAGE=python:3.12-slim-trixie
+
 # ---------- Python dependencies ----------
-FROM python:3.12-slim-trixie AS build
+FROM ${BASE_IMAGE} AS build
 
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 # Current pip: older resolvers (25.0) fail on ocrmypdf's pikepdf[pdfa] requirement
@@ -21,7 +25,7 @@ RUN /venv/bin/pip install -r /tmp/requirements.txt -c /tmp/constraints.txt
 
 
 # ---------- Runtime ----------
-FROM python:3.12-slim-trixie
+FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.title="Papigator server" \
       org.opencontainers.image.description="Self-hosted document archive: OCR, full-text search, optional local AI tagging" \
