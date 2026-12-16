@@ -58,3 +58,57 @@ def test_endpoint(admin, client):
     r = admin.get("/today/extras")
     assert r.status_code == 200 and set(r.json()) == {"cancel", "tax", "inbox", "year_ago", "week", "system"}
     assert client.get("/today/extras").status_code == 401
+
+
+def test_disk_warning_only_for_admins_and_new_apps(admin, sam, monkeypatch, tmp_path):
+    """Wenig freier Speicher (15.12.2026): Karte „Systemzustand“ nur für Admins; iPhone-Apps vor Build 76 kennen `disk`
+    nicht (sie zeigten „Dokumente mit Fehler“) und bekommen es nicht."""
+    import shutil
+    from collections import namedtuple
+    Usage = namedtuple("Usage", "total used free")
+    free = {"n": 1 * 1024 ** 3}
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(100 * 1024 ** 3, 0, free["n"]))
+    x = _build(admin, True)
+    disk = [p for p in x["system"] if p["kind"] == "disk"]
+    assert disk and disk[0]["where"] == "data" and disk[0]["free_bytes"] == 1024 ** 3
+    assert _build(sam, False)["system"] == []
+    # genug frei (über 2 GB und über 5 %): keine Warnung
+    free["n"] = 50 * 1024 ** 3
+    assert not [p for p in _build(admin, True)["system"] if p["kind"] == "disk"]
+    # unter 5 %, aber über 2 GB auf einer großen Platte: Warnung
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(1000 * 1024 ** 3, 0, 40 * 1024 ** 3))
+    assert [p for p in _build(admin, True)["system"] if p["kind"] == "disk"]
+    # Endpunkt: Web und neue App ja, alte App nein
+    assert any(p["kind"] == "disk" for p in admin.get("/today/extras").json()["system"])
+    new = admin.get("/today/extras", headers={"User-Agent": "Papigator/76 CFNetwork"}).json()["system"]
+    old = admin.get("/today/extras", headers={"User-Agent": "Papigator/75 CFNetwork"}).json()["system"]
+    assert any(p["kind"] == "disk" for p in new) and not any(p["kind"] == "disk" for p in old)
+
+
+def test_disk_warning_backup_folder_on_other_disk(admin, monkeypatch, tmp_path):
+    import os
+    import shutil
+    from collections import namedtuple
+    from app import backup as backupmod
+    Usage = namedtuple("Usage", "total used free")
+    bdir = tmp_path / "sicherung"
+    bdir.mkdir()
+    monkeypatch.setattr(backupmod, "settings", lambda: {"dir": str(bdir), "last": None})
+    real_stat = os.stat
+
+    class FakeStat:
+        def __init__(self, st, dev):
+            self._st, self.st_dev = st, dev
+
+        def __getattr__(self, k):
+            return getattr(self._st, k)
+
+    from pathlib import Path
+    monkeypatch.setattr(Path, "stat", lambda self, **k: FakeStat(real_stat(self), 2 if str(self) == str(bdir) else 1))
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(100 * 1024 ** 3, 0,
+                                                              1024 ** 3 if str(p) == str(bdir) else 50 * 1024 ** 3))
+    disk = [p for p in _build(admin, True)["system"] if p["kind"] == "disk"]
+    assert [p["where"] for p in disk] == ["backup"]
+    # fehlender Sicherungsordner: keine Warnung, kein Fehler
+    monkeypatch.setattr(backupmod, "settings", lambda: {"dir": str(tmp_path / "fehlt"), "last": None})
+    assert not [p for p in _build(admin, True)["system"] if p["kind"] == "disk"]

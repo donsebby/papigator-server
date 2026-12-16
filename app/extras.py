@@ -146,7 +146,7 @@ TAX_SQL = ("(COALESCE(d.tax_35a, 0) > 0 OR d.doc_kind = 'spende' OR EXISTS (SELE
 
 
 def build_package(con, owners: list[int], year: int | None, tags: list[str], sender: str | None, title: str,
-                  tax_only: bool = False) -> Path:
+                  tax_only: bool = False, hidden: set[int] | None = None) -> Path:
     """ZIP mit umbenannten PDFs, einem Gesamt-PDF mit Inhaltsverzeichnis und Lesezeichen, CSV-Übersicht und Summen."""
     from pypdf import PdfReader, PdfWriter
     from .mail import text_to_pdf
@@ -162,9 +162,12 @@ def build_package(con, owners: list[int], year: int | None, tags: list[str], sen
         params.append(sender)
     if tax_only:
         where.append(TAX_SQL)
-    for t in tags:
-        where.append("EXISTS (SELECT 1 FROM document_tags dt JOIN tags tg ON tg.id=dt.tag_id WHERE dt.document_id=d.id AND tg.name=? COLLATE NOCASE)")
-        params.append(t)
+    hidden = hidden or set()
+    hidden_json = json.dumps(sorted(hidden))
+    for t in tags:   # nur Tags, die der Nutzer sieht – sonst verriete ein geratener Name, dass es ihn gibt (15.12.2026)
+        where.append("EXISTS (SELECT 1 FROM document_tags dt JOIN tags tg ON tg.id=dt.tag_id WHERE dt.document_id=d.id "
+                     "AND tg.name=? COLLATE NOCASE AND tg.id NOT IN (SELECT value FROM json_each(?)))")
+        params += [t, hidden_json]
     rows = con.execute(f"SELECT d.* FROM documents d WHERE {' AND '.join(where)} "
                        "ORDER BY COALESCE(d.document_date, d.created_at), d.id", params).fetchall()
     if not rows:
@@ -173,7 +176,8 @@ def build_package(con, owners: list[int], year: int | None, tags: list[str], sen
     again = repeats(rows)
     entries = []
     for r in rows:
-        tg = [t["name"] for t in con.execute("SELECT t.name FROM document_tags dt JOIN tags t ON t.id=dt.tag_id WHERE dt.document_id=? ORDER BY t.name", (r["id"],))]
+        tg = [t["name"] for t in con.execute("SELECT t.id, t.name FROM document_tags dt JOIN tags t ON t.id=dt.tag_id "
+                                             "WHERE dt.document_id=? ORDER BY t.name", (r["id"],)) if t["id"] not in hidden]
         d = (r["document_date"] or "")[:10]
         name = f"{d or 'ohne Datum'} {_safe(r['sender'] or '', 30)} {_safe(r['title'], 60)}".replace("  ", " ").strip() + ".pdf"
         entries.append({"id": r["id"], "date": d, "title": r["title"], "sender": r["sender"] or "", "amount": r["amount"],
@@ -518,17 +522,18 @@ def _rel_path(tree, tid: int, roots: set[int], root_name: str) -> list[str]:
     return [root_name, *names[::-1]]
 
 
-def build_tag_export(con, owners: list[int], tag_id: int, same: list[int] | None = None) -> tuple[Path, str]:
+def build_tag_export(con, owners: list[int], tag_id: int, same: list[int] | None = None,
+                     hidden: set[int] | None = None) -> tuple[Path, str]:
     """ZIP für einen Tag/Ordner: Struktur entsteht erst hier, aus den übrigen Tags der Dokumente.
 
     <Tag>/[Unterordner/]<anderer Tag oder „Sonstiges“>/[Jahr/]JJJJ-MM-TT Titel.pdf, dazu Inhaltsverzeichnis
     als PDF und CSV. Hat ein Dokument mehrere andere Tags, liegt es in jedem dieser Ordner – wer das Paket
     bekommt, soll lieber doppelt finden als gar nicht. Das Jahr kommt nur dazu, wo ein Ordner mehrere Jahre hat.
     Gibt (ZIP-Datei, Name des Tags) zurück; ValueError, wenn nichts darin liegt."""
-    from .folders import _safe as safe_name, tag_tree
+    from .folders import _safe as safe_name, tag_tree, visible_tree
     from .mail import text_to_pdf
 
-    tree = tag_tree(con)
+    tree = visible_tree(tag_tree(con), hidden or set())   # fremde, verborgene Ordner weder als Weg noch als Unterordner
     if tag_id not in tree:
         raise ValueError("Ordner nicht gefunden")
     root = tree[tag_id][0]

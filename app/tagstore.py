@@ -37,11 +37,29 @@ def resolve(con, owner_id: int | None, name: str, *, color: str | None = None, p
     tid = find(con, owner_id, name)
     if tid is not None:
         return tid
+    if parent_id is not None and owner_id is not None and _parent_hidden_for(con, owner_id, parent_id):
+        # Oberordner aus einem Bestand, den der neue Besitzer nicht sieht (z. B. Admin-Regel aus einem privaten Ordner):
+        # nicht mitkopieren, der Tag steht dann oben (15.12.2026, Ordnernamen-Leck; so auch tagmigrate)
+        parent_id = None
     if parent_id is not None:
         parent_id = counterpart(con, owner_id, parent_id)
     return con.execute(
         "INSERT INTO tags(name, color, parent_id, kind, owner_id, created_by) VALUES (?,?,?,?,?,?)",
         (name, color, parent_id, kind, owner_id, created_by if created_by is not None else owner_id)).lastrowid
+
+
+def _parent_hidden_for(con, owner_id: int, parent_id: int) -> bool:
+    """True, wenn irgendein Ordner auf dem Weg nach oben für den Bestand `owner_id` verborgen ist."""
+    from . import auth, folders
+    hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, auth.User(owner_id, "", "", False, False), "all"))
+    seen = set()
+    while parent_id is not None and parent_id not in seen:
+        if parent_id in hidden:
+            return True
+        seen.add(parent_id)
+        row = con.execute("SELECT parent_id FROM tags WHERE id=?", (parent_id,)).fetchone()
+        parent_id = row["parent_id"] if row else None
+    return False
 
 
 def counterpart(con, owner_id: int | None, tag_id: int | None) -> int | None:

@@ -15,7 +15,8 @@ Erstelldatum → Dokumentdatum, Korrespondent → Absender, Tags → Tags (mit O
 Dokumenttyp → Papigator-Art, wenn eindeutig (sonst als Tag), Inhalt (OCR-Text) → Volltext, damit keine neue Texterkennung
 nötig ist. Danach läuft die KI nur für fehlende Felder (`llm_status='refill_p'`, processing.apply_missing): Betrag,
 Frist, Zusammenfassung … – Titel, Datum, Absender, Art und Tags aus Paperless bleiben. Gleiche Dateien (SHA-256) werden
-übersprungen, gelöschte Paperless-Dokumente (Papierkorb) und ältere Versionen eines Dokuments ebenso.
+übersprungen, gelöschte Paperless-Dokumente (Papierkorb) ebenso. Hat ein Dokument Fassungen (Paperless ≥ 3.0), kommt die
+neueste: Datei und Text von ihr, alles andere vom Ursprungsdokument.
 
 Pfade aus dem Manifest und ZIP-Einträge sind fremde Daten: nur Dateien innerhalb des Exports, nie Verweise, ZIP nie
 komplett entpacken, Größen begrenzt.
@@ -222,6 +223,29 @@ def _clean(s, limit: int) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()[:limit]
 
 
+def _pk_int(pk) -> int:
+    try:
+        return int(pk)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _version_key(rec: dict) -> tuple:
+    vi = rec["fields"].get("version_index")
+    return (isinstance(vi, int), vi if isinstance(vi, int) else 0, _pk_int(rec.get("pk")))
+
+
+def _note_time(v) -> Optional[str]:
+    """Zeitpunkt einer Paperless-Notiz (UTC, ISO) → Ortszeit „YYYY-MM-DD HH:MM:SS“ wie bei eigenen Notizen."""
+    try:
+        t = datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo:
+        t = t.astimezone().replace(tzinfo=None)
+    return t.strftime("%Y-%m-%d %H:%M:%S")
+
+
 class Plan:
     """Was aus den Datensätzen wird: Tags (mit Pfad), Absender, Arten – und die Dokumente."""
 
@@ -233,7 +257,26 @@ class Plan:
         self.correspondents = {pk: _clean(r["fields"].get("name"), 120)
                                for pk, r in by_model.get("documents.correspondent", {}).items()}
         self.types = {pk: _clean(r["fields"].get("name"), 60) for pk, r in by_model.get("documents.documenttype", {}).items()}
-        self.documents = sorted(by_model.get("documents.document", {}).values(), key=lambda r: str(r.get("pk")))
+        self.documents = sorted(by_model.get("documents.document", {}).values(), key=lambda r: _pk_int(r.get("pk")))
+        # Paperless ≥ 3.0 (16.12.2026): jede neue Fassung eines Dokuments ist ein eigener Datensatz mit root_document.
+        # Titel, Tags, Absender, Datum trägt das Ursprungsdokument, Datei und Text die neueste Fassung – so zeigt es
+        # Paperless selbst (versions_newest_first: version_index absteigend, ohne Index zuletzt, dann die höchste pk).
+        self.latest: dict = {}
+        for r in self.documents:
+            f = r["fields"]
+            root = f.get("root_document")
+            if root is None or f.get("deleted_at"):
+                continue
+            cur = self.latest.get(root)
+            if cur is None or _version_key(r) > _version_key(cur):
+                self.latest[root] = r
+        # Notizen am Dokument (Paperless „notes“) – älteste zuerst, ohne gelöschte
+        self.notes: dict = {}
+        for r in sorted(by_model.get("documents.note", {}).values(), key=lambda r: str(r["fields"].get("created") or "")):
+            f = r["fields"]
+            text = str(f.get("note") or "").strip()[:2000]
+            if text and not f.get("deleted_at"):
+                self.notes.setdefault(f.get("document"), []).append((text, _note_time(f.get("created"))))
 
     def tag_path(self, pk) -> list[str]:
         """Tag samt Ober-Tags (tn_parent in neueren Versionen, parent in älteren), oberster zuerst."""
@@ -249,6 +292,14 @@ class Plan:
 
     def is_inbox_tag(self, pk) -> bool:
         return bool(self.tags.get(pk, {}).get("fields", {}).get("is_inbox_tag"))
+
+
+def _has_file(src: _Source, base: str, rec: dict) -> bool:
+    for key, folder in ((FILE_KEY, "originals"), (ARCHIVE_KEY, "archive")):
+        name = rec.get(key)
+        if isinstance(name, str) and name and (src.exists(base + name) or src.exists(base + folder + "/" + name)):
+            return True
+    return False
 
 
 def _pick_file(src: _Source, base: str, rec: dict) -> tuple[Optional[str], str]:
@@ -298,13 +349,23 @@ def run(src: _Source, username: str, dry_run: bool = False) -> dict:
         if len(res["problems"]) < 50:
             res["problems"].append({"title": title, "reason": reason})
 
+    live = [r for r in plan.documents if not r["fields"].get("deleted_at") and not r["fields"].get("root_document")]
+    if live and not any(_has_file(src, base, r) for r in plan.documents):
+        # document_exporter --data-only: Manifest mit Dateinamen, aber ohne eine einzige Datei
+        raise ExportError("Im Export ist keine einzige Datei – bitte ohne --data-only exportieren")
+
     for rec in plan.documents:
         f = rec["fields"]
         if f.get("deleted_at") or f.get("root_document"):
-            continue   # im Paperless-Papierkorb bzw. ältere Fassung eines Dokuments
+            continue   # im Paperless-Papierkorb bzw. eine Fassung (kommt mit ihrem Ursprungsdokument)
         res["total"] += 1
         title = _clean(f.get("title"), 120) or _clean(Path(str(f.get("original_filename") or "Dokument")).stem, 120) or "Dokument"
-        name, kind = _pick_file(src, base, rec)
+        cur = plan.latest.get(rec.get("pk"), rec)   # Datei und Text der neuesten Fassung
+        name, kind = _pick_file(src, base, cur)
+        if not name and cur is not rec:
+            cur = rec
+            name, kind = _pick_file(src, base, rec)
+        cf = cur["fields"]
         if not name:
             problem(title, kind)
             continue
@@ -340,11 +401,17 @@ def run(src: _Source, username: str, dry_run: bool = False) -> dict:
                 from .extras import canonical_sender
                 with connect() as con:
                     sender = canonical_sender(con, sender)
-            text = str(f.get("content") or "").strip()
+            text = str(cf.get("content") or "").strip()
             fields = {"document_date": _date(f.get("created")), "sender": sender, "doc_kind": doc_kind,
                       "llm_status": "refill_p", "text_source": "paperless" if text else None}
-            doc_id = import_pdf(pdf, user.id, str(f.get("original_filename") or Path(name).name)[:200], title,
+            doc_id = import_pdf(pdf, user.id, str(cf.get("original_filename") or Path(name).name)[:200], title,
                                 text or None, tags, fields=fields)
+            notes = plan.notes.get(rec.get("pk")) or []
+            if notes:
+                with connect() as con:
+                    for text, at in notes:
+                        con.execute("INSERT INTO document_notes(document_id, user_id, text, created_at) "
+                                    "VALUES (?, ?, ?, coalesce(?, datetime('now', 'localtime')))", (doc_id, user.id, text, at))
             res["imported"] += 1
             res["document_ids"].append(doc_id)
         except ExportError as e:

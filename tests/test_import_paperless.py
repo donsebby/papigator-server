@@ -1,6 +1,7 @@
 """Übernahme aus Paperless-ngx: selbst gebauter Export nach der Doku/dem Quelltext von document_exporter (manifest.json mit
 Django-Datensätzen, __exported_file_name__/__exported_archive_name__, --split-manifest, --use-folder-prefix, --zip).
-Nicht mit einem echten Export getestet."""
+Am 16.12.2026 zusätzlich von Hand gegen echte Exporte von Paperless-ngx 3.6.1 geprüft (alle Pack-Arten, Ordner,
+--split-manifest, --use-filename-format, --no-archive, --data-only); Fassungen und Notizen unten wie dort aufgebaut."""
 import io
 import json
 import zipfile
@@ -270,3 +271,87 @@ def test_no_file_descriptor_leak(admin, tmp_path):
     before = len(os.listdir("/dev/fd"))
     assert ip.run_path(root, "alex")["imported"] == 40
     assert len(os.listdir("/dev/fd")) - before < 5
+
+
+# ---------- Paperless ≥ 3.0: Fassungen, Notizen, Export ohne Dateien (16.12.2026) ----------
+
+def _v3_export(root, *, data_only=False):
+    """Wie ein echter 3.6-Export: jede Fassung ein eigener Datensatz mit root_document und version_index."""
+    recs = [
+        _doc(10, "Vertrag", "2024-03-01 Vertrag.pdf", content="Fassung eins", tags=[1], corr=1,
+             created="2024-03-01"),
+        _doc(11, "Vertrag", "2024-03-01 Vertrag_01.pdf", content="Fassung zwei", created="2026-12-16",
+             extra={"root_document": 10, "version_index": 1, "version_label": "Fassung 2"}),
+        _doc(13, "Vertrag", "2024-03-01 Vertrag_03.pdf", content="Fassung gelöscht", created="2026-12-16",
+             deleted="2026-12-16T10:00:00Z", extra={"root_document": 10, "version_index": 3}),
+        _doc(12, "Vertrag", "2024-03-01 Vertrag_02.pdf", content="Fassung drei", created="2026-12-16",
+             extra={"root_document": 10, "version_index": 2, "version_label": "Fassung 3"}),
+        {"model": "documents.note", "pk": 1, "fields": {"deleted_at": None, "restored_at": None, "transaction_id": None,
+                                                        "note": "Zweite Notiz", "format": "plain",
+                                                        "created": "2026-12-16T15:54:22.000Z", "document": 10, "user": 2}},
+        {"model": "documents.note", "pk": 2, "fields": {"deleted_at": None, "restored_at": None, "transaction_id": None,
+                                                        "note": "Erste Notiz", "format": "plain",
+                                                        "created": "2026-12-15T09:00:00.000Z", "document": 10, "user": 2}},
+        {"model": "documents.note", "pk": 3, "fields": {"deleted_at": "2026-12-16T16:00:00Z", "restored_at": None,
+                                                        "transaction_id": None, "note": "Gelöschte Notiz",
+                                                        "format": "plain", "created": "2026-12-16T15:00:00Z",
+                                                        "document": 10, "user": 2}},
+    ]
+    meta = [r for r in _records() if r["model"] != "documents.document"]
+    root.mkdir()
+    (root / "manifest.json").write_text(json.dumps(meta + recs), encoding="utf-8")
+    if not data_only:
+        for i, name in enumerate(["2024-03-01 Vertrag.pdf", "2024-03-01 Vertrag_01.pdf", "2024-03-01 Vertrag_02.pdf",
+                                  "2024-03-01 Vertrag_03.pdf"]):
+            (root / name).write_bytes(make_pdf(f"vertrag fassung {i + 1}"))
+    return root
+
+
+def test_versions_take_newest_file_and_text(admin, tmp_path):
+    res = ip.run_path(_v3_export(tmp_path / "v3"), "alex")
+    assert (res["total"], res["imported"], res["skipped"]) == (1, 1, 0)
+    row = _rows()["Vertrag"]
+    # Datei und Text der neuesten (nicht gelöschten) Fassung, alles andere vom Ursprungsdokument
+    assert processing.doc_path(row["id"]).read_bytes() == make_pdf("vertrag fassung 3")
+    assert row["text"] == "Fassung drei" and row["original_name"] == "2024-03-01 Vertrag_02.pdf"
+    assert row["document_date"] == "2024-03-01" and row["sender"] == "Stadtwerke Musterstadt"
+    assert _tags(row["id"]) == {"Haus"}
+
+
+def test_version_without_file_falls_back_to_root(admin, tmp_path):
+    root = _v3_export(tmp_path / "v3")
+    (root / "2024-03-01 Vertrag_02.pdf").unlink()
+    ip.run_path(root, "alex")
+    row = _rows()["Vertrag"]
+    assert processing.doc_path(row["id"]).read_bytes() == make_pdf("vertrag fassung 1")
+    assert row["text"] == "Fassung eins"
+
+
+def test_notes_come_along(admin, tmp_path):
+    ip.run_path(_v3_export(tmp_path / "v3"), "alex")
+    doc_id = _rows()["Vertrag"]["id"]
+    with connect() as con:
+        notes = [tuple(r) for r in con.execute("SELECT text, user_id FROM document_notes WHERE document_id=? ORDER BY id",
+                                               (doc_id,))]
+    assert notes == [("Erste Notiz", admin.id), ("Zweite Notiz", admin.id)]
+    assert admin.get(f"/documents/{doc_id}/notes").status_code == 200
+
+
+def test_data_only_export_is_explained(admin, tmp_path):
+    with pytest.raises(ip.ExportError, match="data-only"):
+        ip.run_path(_v3_export(tmp_path / "v3", data_only=True), "alex")
+    with connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+
+
+def test_zstd_zip_gives_clear_message(admin, monkeypatch):
+    """Paperless 3.1+ packt auf Wunsch mit zstd; Python vor 3.14 kann das nicht entpacken."""
+    data = _zip({"manifest.json": json.dumps(_records()), **_files()})
+    real_open = zipfile.ZipFile.open
+
+    def no_zstd(self, *a, **k):
+        raise NotImplementedError("That compression method is not supported")
+    monkeypatch.setattr(zipfile.ZipFile, "open", no_zstd)
+    r = admin.post("/import/paperless", files={"file": ("x.zip", data, "application/zip")})
+    monkeypatch.setattr(zipfile.ZipFile, "open", real_open)
+    assert r.status_code == 400 and "deflated" in r.json()["detail"]

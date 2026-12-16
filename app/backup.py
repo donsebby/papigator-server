@@ -213,6 +213,15 @@ def _has_table(con, name: str) -> bool:
     return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
+def _same_install(src, dst) -> bool:
+    """Gehören Sicherung und laufende Datenbank zur selben Installation? (mindestens ein gleiches Konto)"""
+    q = "SELECT id, username, created_at FROM users"
+    try:
+        return bool({tuple(r) for r in src.execute(q)} & {tuple(r) for r in dst.execute(q)})
+    except sqlite3.Error:    # leere Datenbank ohne Tabellen: neuer Server
+        return False
+
+
 def restore(name: str) -> dict:
     """Snapshot zurückspielen: Dateien überschreiben, Datenbank in die laufende DB kopieren."""
     s = settings()
@@ -237,19 +246,26 @@ def restore(name: str) -> dict:
         # Aktuelle Anmeldungen überleben das Zurückspielen – sonst fliegt der Admin mitten im Restore raus. Umgekehrt
         # darf nichts zurückkommen, was seit der Sicherung widerrufen wurde (27.11.2026): Sitzungen sind danach genau die
         # von jetzt; Freigabe-Links, Kalender-Abos und Einladungen nur, wenn es sie jetzt noch gibt.
-        sessions = dst.execute("SELECT token, user_id, label, ip, created_at, last_used FROM sessions").fetchall()
+        # Neuer Server (15.12.2026, Wiederherstellungs-Probe): Hat die laufende Datenbank kein Konto mit der Sicherung
+        # gemeinsam (gleiche Nummer, gleicher Name, gleich angelegt), ist das eine andere Installation – dort wurde
+        # nichts widerrufen. Dann bleibt alles aus der Sicherung: Freigabe- und Briefkasten-Links, Kalender-Abos,
+        # Einladungen und die Anmeldungen der Geräte. Vorher verschwanden sie auf einem frisch aufgesetzten Server alle.
+        same_install = _same_install(src, dst)
+        sessions = dst.execute("SELECT token, user_id, label, ip, created_at, last_used FROM sessions").fetchall() \
+            if _has_table(dst, "sessions") else []
         alive = {t: {r[0] for r in dst.execute(f"SELECT {col} FROM {t}")} if _has_table(dst, t) else None
                  for t, col in _REVOCABLE.items()}
         with dst:
             src.backup(dst)
-        with dst:
-            dst.execute("DELETE FROM sessions")
-            dst.executemany("INSERT OR IGNORE INTO sessions(token, user_id, label, ip, created_at, last_used) VALUES (?,?,?,?,?,?)",
-                            [s for s in sessions if dst.execute("SELECT 1 FROM users WHERE id=?", (s[1],)).fetchone()])
-            for t, col in _REVOCABLE.items():
-                if alive[t] is not None and _has_table(dst, t):
-                    gone = [r[0] for r in dst.execute(f"SELECT {col} FROM {t}") if r[0] not in alive[t]]
-                    dst.executemany(f"DELETE FROM {t} WHERE {col}=?", [(g,) for g in gone])
+        if same_install:
+            with dst:
+                dst.execute("DELETE FROM sessions")
+                dst.executemany("INSERT OR IGNORE INTO sessions(token, user_id, label, ip, created_at, last_used) VALUES (?,?,?,?,?,?)",
+                                [s for s in sessions if dst.execute("SELECT 1 FROM users WHERE id=?", (s[1],)).fetchone()])
+                for t, col in _REVOCABLE.items():
+                    if alive[t] is not None and _has_table(dst, t):
+                        gone = [r[0] for r in dst.execute(f"SELECT {col} FROM {t}") if r[0] not in alive[t]]
+                        dst.executemany(f"DELETE FROM {t} WHERE {col}=?", [(g,) for g in gone])
         # PDFs von nach der Sicherung liegen noch im Ordner (ohne Eintrag): neue Dokumente bekommen höhere Nummern,
         # sonst überschriebe das nächste Dokument so eine Datei und zeigte kurz ihr altes Vorschaubild
         ids = [int(f.stem) for f in (config.DATA_DIR / "documents").glob("*.pdf") if f.stem.isdigit()]
@@ -265,7 +281,7 @@ def restore(name: str) -> dict:
         db._trigram = None
         db.init_db()
         log.warning("Wiederhergestellt aus %s: %d Dokumente, %d Dateien", path.name, n_docs, files)
-        return {"name": path.name, "documents": n_docs, "files": files}
+        return {"name": path.name, "documents": n_docs, "files": files, "same_install": same_install}
     finally:
         _lock.release()
 

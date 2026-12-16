@@ -495,8 +495,12 @@ def _tag_facts(owner_ids: list[int], question: str, span) -> str:
         # Tags je Bestand: gleichnamige Tags verschiedener Bestände zählen als ein Schlagwort (nur sichtbare Bestände
         # zählen ohnehin, die Dokumente sind auf owner_ids begrenzt)
         groups: dict[str, dict] = {}
+        from .folders import hidden_tag_ids
+        hidden = hidden_tag_ids(con, owner_ids)    # fremde, verborgene Ordner nicht als Schlagwort (15.12.2026)
         for r in con.execute(f"SELECT id, name FROM tags WHERE lower(name) IN ({','.join('?' * len(forms))}) ORDER BY name, id",
                              sorted(forms)):
+            if r["id"] in hidden:
+                continue
             groups.setdefault(r["name"].lower(), {"name": r["name"], "ids": []})["ids"].append(r["id"])
         for t in list(groups.values())[:3]:
             tmarks = ",".join("?" * len(t["ids"]))

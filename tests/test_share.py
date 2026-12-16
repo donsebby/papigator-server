@@ -71,7 +71,7 @@ def test_view_link(client, admin):
 def test_password(client, admin):
     doc = admin.upload("p", "Passwortschutz").json()
     assert admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "ab"}).status_code == 400
-    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim1"}).json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim123"}).json()
     assert link["has_password"]
     client.cookies.clear()
     page = client.get(_path(link))
@@ -82,18 +82,18 @@ def test_password(client, admin):
     # Großer Körper wird nicht gelesen, ein ausgedachter Link auch nicht (27.11.2026)
     assert client.post(f"{_path(link)}/unlock", data={"password": "x" * 10000}).status_code == 413
     assert client.post("/s/ausgedacht/unlock", data={"password": "x"}).status_code == 404
-    r = client.post(f"{_path(link)}/unlock", data={"password": "geheim1"}, follow_redirects=False)
+    r = client.post(f"{_path(link)}/unlock", data={"password": "geheim123"}, follow_redirects=False)
     assert r.status_code == 303
     assert client.get(f"{_path(link)}/file/{doc['id']}").status_code == 200
 
 
 def test_password_lockout(client, admin):
     doc = admin.upload("q", "Sperre").json()
-    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "richtig1"}).json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "richtig123"}).json()
     client.cookies.clear()
     for _ in range(10):
         client.post(f"{_path(link)}/unlock", data={"password": "falsch"}, follow_redirects=False)
-    r = client.post(f"{_path(link)}/unlock", data={"password": "richtig1"}, follow_redirects=False)
+    r = client.post(f"{_path(link)}/unlock", data={"password": "richtig123"}, follow_redirects=False)
     assert "error=locked" in r.headers["location"]
 
 
@@ -182,11 +182,11 @@ def test_share_app_serves_only_public_pages(admin):
     from app.share_app import app as share_app
     pub = TestClient(share_app)
     doc = admin.upload("Steuerbescheid", "Steuerbescheid").json()
-    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim1"}).json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim123"}).json()
     sel = admin.post("/links", json={"kind": "docs", "target": [doc["id"]]}).json()
     # Freigaben funktionieren vollständig: Seite, Passwort, PDF, Vorschaubild-Route, Icon, Lebenszeichen
     assert "Passwort" in pub.get(_path(link)).text
-    assert pub.post(f"{_path(link)}/unlock", data={"password": "geheim1"}, follow_redirects=False).status_code == 303
+    assert pub.post(f"{_path(link)}/unlock", data={"password": "geheim123"}, follow_redirects=False).status_code == 303
     assert pub.get(f"{_path(link)}/file/{doc['id']}").content.startswith(b"%PDF")
     assert "Steuerbescheid" in pub.get(_path(sel)).text
     assert pub.get("/s/_/icon.png").status_code == 200
@@ -216,3 +216,50 @@ def test_link_does_not_reveal_foreign_folder_names(admin, sam):
     assert admin.post("/links", json={"kind": "tag", "target": tid}).status_code == 201
     admin.put("/shares", json={"user_id": sam.id, "can_edit": False})
     assert sam.post("/links", json={"kind": "tag", "target": tid}).json()["documents"] == 0   # nur eigene Dokumente
+
+
+def test_new_links_need_eight_characters(admin):
+    """Seit 15.12.2026 mindestens 8 Zeichen; ältere Links mit 4–7 Zeichen gelten weiter."""
+    doc = admin.upload("q", "Acht").json()
+    assert admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "sieben7"}).status_code == 400
+    assert admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "achtacht"}).status_code == 201
+    from app import auth as authmod
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "achtacht"}).json()
+    con = sqlite3.connect(config.DB_PATH)
+    con.execute("UPDATE share_links SET password_hash=? WHERE id=?", (authmod.hash_password("alt4"), link["id"]))
+    con.commit(); con.close()
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app, client=("192.0.2.5", 40000))
+    r = c.post(f"{_path(link)}/unlock", data={"password": "alt4"}, follow_redirects=False)
+    assert r.status_code == 303 and "error" not in r.headers["location"]
+
+
+def test_wrong_passwords_slow_down_only_that_visitor(admin):
+    """Wer den Link hat, kann den Empfänger nicht mehr aussperren: die Wartezeit gilt je IP."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    doc = admin.upload("q", "Fremd").json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "richtig123"}).json()
+    stranger = TestClient(app, client=("203.0.113.7", 40000))
+    for _ in range(12):
+        stranger.post(f"{_path(link)}/unlock", data={"password": "falsch"}, follow_redirects=False)
+    r = stranger.post(f"{_path(link)}/unlock", data={"password": "richtig123"}, follow_redirects=False)
+    assert "error=locked" in r.headers["location"]
+    friend = TestClient(app, client=("198.51.100.20", 40000))
+    r = friend.post(f"{_path(link)}/unlock", data={"password": "richtig123"}, follow_redirects=False)
+    assert r.status_code == 303 and "error" not in r.headers["location"]
+
+
+def test_distributed_guessing_on_a_link_is_capped(admin):
+    from fastapi.testclient import TestClient
+    from app import share
+    from app.main import app
+    doc = admin.upload("q", "Verteilt").json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "richtig123"}).json()
+    con = sqlite3.connect(config.DB_PATH)
+    con.executemany("INSERT INTO login_attempts(key) VALUES (?)", [(f"share:{link['id']}",)] * share.MAX_PW_FAILS_LINK)
+    con.commit(); con.close()
+    c = TestClient(app, client=("198.51.100.30", 40000))
+    r = c.post(f"{_path(link)}/unlock", data={"password": "richtig123"}, follow_redirects=False)
+    assert "error=locked" in r.headers["location"]

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 import threading
 
 from . import tagstore, logredact  # noqa: F401  – Tokens und Suchanfragen nicht ins Zugriffs-Log
-from . import ask as askmod, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, tessdata, worker
+from . import ask as askmod, attempts, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, tessdata, worker
 from .auth import User, current_user, require_admin
 from .db import connect, refresh_parent_tags, get_setting, init_db, search_where, set_setting
 
@@ -132,12 +132,13 @@ def serialize(con, row, user: User, hidden: Optional[set] = None) -> dict:
             (row["id"],),
         )
     ]
-    # Automatisch mitgehängte Oberordner, die der Nutzer nicht kennen darf, nicht zeigen (27.11.2026): wer einen fremden
-    # Unterordner-Namen errät und anhängt, bekäme sonst dessen verborgenen Oberordner ans eigene Dokument
-    if user.id and any(t["source"] == "parent" for t in tags):
+    # Tags, die der Nutzer nicht kennen darf, nicht zeigen: seit 27.11.2026 automatisch mitgehängte Oberordner, seit
+    # 15.12.2026 alle (z. B. eine Person aus einem Bestand, den er nicht sieht). Beim Speichern bleiben sie am Dokument
+    # (replace_tags), es geht also nichts verloren.
+    if user.id and tags:
         if hidden is None:
             hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))
-        tags = [t for t in tags if not (t["source"] == "parent" and t["id"] in hidden)]
+        tags = [t for t in tags if t["id"] not in hidden]
     d = dict(row)
     d.pop("text", None)
     d["tags"] = tags
@@ -190,11 +191,63 @@ def set_tags(con, doc_id: int, names: list[str], source: str = "user") -> None:
         tagstore.tag_doc(con, doc_id, name, source)
 
 
+def replace_tags(con, doc_id: int, names: list[str], user: User) -> None:
+    """Die ganze Tag-Liste eines Dokuments ersetzen (PATCH tags) – Web und App schicken die angezeigten Namen zurück.
+    15.12.2026 (Ordnernamen-Leck): Namen, die schon am Dokument hängen, behalten ihren Tag (genau gleicher Name vor
+    gleichem ohne Groß/Klein, jeder Tag nur einmal) – sonst wurde eine Person aus einem anderen Bestand zu einem neuen,
+    normalen Tag, und ein mitgeschickter Oberordner zu einem neuen Tag im eigenen Bestand. Ein neuer Name, den es als
+    bekannte Person gibt (und nicht als eigenen Tag), wird die Person. Tags, die der Speichernde nicht sieht, bleiben."""
+    hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all")) if user.id else set()
+    owner = tagstore.doc_owner(con, doc_id)
+    rows = con.execute("SELECT dt.tag_id, dt.source, t.name FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
+                       "WHERE dt.document_id=? ORDER BY dt.source = 'parent', t.id", (doc_id,)).fetchall()
+    shown = [r for r in rows if r["tag_id"] not in hidden]
+    keep = [(r["tag_id"], r["source"]) for r in rows if r["tag_id"] in hidden and r["source"] != "parent"]
+    used: set[int] = set()
+
+    def take(name: str):
+        c = tagstore.clean(name)
+        for same in (lambda r: r["name"] == c, lambda r: r["name"].casefold() == c.casefold()):
+            for r in shown:
+                if r["tag_id"] not in used and same(r):
+                    used.add(r["tag_id"])
+                    return r
+        return None
+
+    picked, new_names = [], []
+    for name in names:
+        if not tagstore.clean(name):
+            continue
+        r = take(name)
+        (picked.append(r) if r is not None else new_names.append(name))
+    persons = {}
+    if new_names and owner is not None:
+        from .family import _known_persons
+        persons = {r["name"].casefold(): r["id"] for r in _known_persons(con, auth.User(owner, "", "", False, False))
+                   if r["id"] not in hidden}
+    con.execute("DELETE FROM document_tags WHERE document_id=?", (doc_id,))
+    for r in picked:
+        if r["source"] != "parent":
+            tagstore.attach(con, doc_id, r["tag_id"], "user")
+    for tid, source in keep:
+        tagstore.attach(con, doc_id, tid, source)
+    for name in new_names:
+        pid = persons.get(tagstore.clean(name).casefold())
+        if pid is not None and tagstore.find(con, owner, name) is None:
+            tagstore.attach(con, doc_id, pid, "user")
+        else:
+            tagstore.tag_doc(con, doc_id, name, "user")
+    attached = {r[0] for r in con.execute("SELECT tag_id FROM document_tags WHERE document_id=?", (doc_id,))}
+    for r in picked:   # Oberordner, dessen Unterordner nicht mehr dran ist: jetzt selbst gesetzt
+        if r["source"] == "parent" and r["tag_id"] not in attached:
+            tagstore.attach(con, doc_id, r["tag_id"], "user")
+
+
 # ---------- Auth ----------
 
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(..., max_length=100)    # Fehlversuche speichern den Namen 24 h – nicht beliebig lang
+    password: str = Field(..., max_length=1024)
     label: Optional[str] = "Web"
     code: Optional[str] = Field(None, max_length=40)   # Zwei-Faktor-Anmeldung: Code aus der App oder Wiederherstellungscode
 
@@ -215,7 +268,7 @@ def do_login(body: LoginIn, request: Request, response: Response):
     with connect() as con:
         wait = auth.login_locked(con, ip, body.username)
         if wait:
-            raise HTTPException(429, f"Zu viele Fehlversuche – bitte {wait // 60 + 1} Minute(n) warten")
+            raise HTTPException(429, f"Zu viele Fehlversuche – bitte {attempts.wait_text(wait)} warten")
         token = auth.login(con, body.username, body.password, body.label or "Web", ip, body.code)
     if not token:
         raise HTTPException(401, "Benutzername oder Passwort falsch")
@@ -345,6 +398,7 @@ def update_me(body: SettingsIn, request: Request, user: User = Depends(current_u
                         (int(body.show_partner_in_overview), user.id))
         if body.password:
             con.execute("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(body.password), user.id))
+            auth.clear_user_attempts(con, user.username)   # altes Raten zählt nach dem Wechsel nicht mehr
             # Andere Geräte mit dem alten Passwort abmelden, dieses bleibt angemeldet
             con.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user.id, security.token_hash(_current_token(request))))
     return {"ok": True}
@@ -438,6 +492,7 @@ def update_user(user_id: int, body: UserPatch, request: Request, admin: User = D
         if body.password:
             con.execute("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(body.password), user_id))
             con.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user_id, security.token_hash(_current_token(request))))
+            auth.clear_user_attempts(con, con.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()["username"])
         r = con.execute("SELECT id, username, display_name, is_admin, created_at FROM users WHERE id=?", (user_id,)).fetchone()
     return dict(r)
 
@@ -677,15 +732,18 @@ def _doc_filter(con, user: User, q=None, tag=None, status=None, year=None, revie
         where.append(f"d.owner_id IN ({','.join('?' * len(owners))})")
         params += owners
     fq = None
+    hidden = sorted(folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))) \
+        if user.id and (tag or (q and q.strip())) else []
     if q and q.strip():
-        w, p, snip_w, snip_t = search_where(con, q)
+        w, p, snip_w, snip_t = search_where(con, q, hidden)
         where += w
         params += p
         fq = (snip_w, snip_t) if snip_w else None
     if tag:
+        # Nur Tags, die der Nutzer sieht – ein geratener fremder Ordnername fand sonst Dokumente (15.12.2026)
         where.append("d.id IN (SELECT document_id FROM document_tags dt JOIN tags t ON t.id=dt.tag_id "
-                     "WHERE t.name=? COLLATE NOCASE)")
-        params.append(tag)
+                     "WHERE t.name=? COLLATE NOCASE AND t.id NOT IN (SELECT value FROM json_each(?)))")
+        params += [tag, _json.dumps(hidden)]
     if status:
         where.append("d.status=?")
         params.append(status)
@@ -1234,8 +1292,7 @@ def update_document(doc_id: int, body: DocumentUpdate, user: User = Depends(curr
             processing.learn_sender(con, row["owner_id"], fields["sender"])   # ohne KI: andere Briefe desselben Absenders mitnehmen
         if body.tags is not None:
             tags_before = history.tag_names(con, doc_id)
-            con.execute("DELETE FROM document_tags WHERE document_id=?", (doc_id,))
-            set_tags(con, doc_id, body.tags)
+            replace_tags(con, doc_id, body.tags, user)
             history.record_tags(con, doc_id, user.id, tags_before)
         row = get_doc(con, doc_id, user)
         out = serialize(con, row, user)
@@ -1581,8 +1638,10 @@ def merge(body: MergeRequest, user: User = Depends(current_user)):
         if not con.execute("SELECT 1 FROM documents WHERE sha256=?", (sha,)).fetchone():
             con.execute("UPDATE documents SET sha256=? WHERE id=?", (sha, new_id))
         con.execute(
+            # Ohne automatisch gesetzte Oberordner – die hängt der Trigger passend zum Bestand wieder an (15.12.2026:
+            # vorher wurde ein fremder privater Oberordner hier zu einem normalen Tag, den jeder Leser sah)
             "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
-            "SELECT ?, tag_id, 'user' FROM document_tags WHERE document_id IN (%s)"
+            "SELECT ?, tag_id, 'user' FROM document_tags WHERE source != 'parent' AND document_id IN (%s)"
             % ",".join("?" * len(body.document_ids)),
             (new_id, *body.document_ids),
         )
@@ -1762,7 +1821,8 @@ def export_package(year: Optional[int] = None, tags: str = Query("", description
         if not owners:
             raise HTTPException(404, "Keine Dokumente")
         try:
-            path = extras.build_package(con, owners, year, tag_list, sender, name, tax_only=tax)
+            hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all")) if user.id else set()
+            path = extras.build_package(con, owners, year, tag_list, sender, name, tax_only=tax, hidden=hidden)
         except ValueError as e:
             raise HTTPException(404, str(e))
     return FileResponse(str(path), media_type="application/zip", filename=f"{extras._safe(name)}.zip",
@@ -1782,7 +1842,7 @@ def export_tag(tag: str = Query(..., description="Name des Tags/Ordners"), scope
         if not owners or not group:
             raise HTTPException(404, "Ordner nicht gefunden oder leer")
         try:
-            path, name = extras.build_tag_export(con, owners, group[0], group)
+            path, name = extras.build_tag_export(con, owners, group[0], group, hidden)
         except ValueError:   # eine Meldung für „gibt es nicht“ und „leer“ – sonst verrät sie fremde Ordner
             raise HTTPException(404, "Ordner nicht gefunden oder leer")
     return FileResponse(str(path), media_type="application/zip", filename=f"{folders._safe(name)}.zip",
@@ -1957,7 +2017,16 @@ def merge_tags(body: MergeTagsIn, admin: User = Depends(require_admin)):
             for s in _tag_group(con, src, admin):
                 if s["id"] in tgt_ids:
                     continue
-                tgt = tagstore.counterpart(con, s["owner_id"], body.target_id) if s["kind"] != "person" else body.target_id
+                if s["kind"] == "person":
+                    # Eine Person gilt für mehrere Bestände – ihr Ziel darf darum kein privater Ordner eines anderen
+                    # Bestands sein, sonst trügen fremde Dokumente dessen Namen (15.12.2026, Ordnernamen-Leck)
+                    t = con.execute("SELECT owner_id, kind FROM tags WHERE id=?", (body.target_id,)).fetchone()
+                    if t["owner_id"] is not None and t["owner_id"] != s["owner_id"] and t["kind"] != "person":
+                        raise HTTPException(400, "Eine Person kann nur in einem gemeinsamen Tag, einer anderen Person "
+                                                 "oder einem Tag aus demselben Bestand aufgehen.")
+                    tgt = body.target_id
+                else:
+                    tgt = tagstore.counterpart(con, s["owner_id"], body.target_id)
                 tgt_ids.add(tgt)
                 sid = s["id"]
                 con.execute("INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
@@ -2341,7 +2410,8 @@ def export_zip(scope: str = Query("mine", description="mine | all"),
     """Alle PDFs + metadata.json als ZIP (eigener Pot; Admin mit scope=all: alles, was er sieht – eigener Pot und mit ihm
     geteilte). Bis 27.11.2026 bekam ein Admin hier alle Bestände, auch solche, die er sonst nirgends sieht."""
     with connect() as con:
-        tree = folders.tag_tree(con)
+        hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))
+        tree = folders.visible_tree(folders.tag_tree(con), hidden)   # keine fremden Ordnernamen in Pfaden (15.12.2026)
         used: set[str] = set()
         if scope == "all" and user.is_admin:
             owners = auth.visible_owner_ids(con, user, "all")
@@ -2352,8 +2422,9 @@ def export_zip(scope: str = Query("mine", description="mine | all"),
             rows = con.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND owner_id=? ORDER BY id", (user.id,)).fetchall()
         meta = []
         for r in rows:
-            trows = con.execute(
-                "SELECT t.id, t.name FROM document_tags dt JOIN tags t ON t.id=dt.tag_id WHERE dt.document_id=?", (r["id"],)).fetchall()
+            trows = [t for t in con.execute(
+                "SELECT t.id, t.name FROM document_tags dt JOIN tags t ON t.id=dt.tag_id WHERE dt.document_id=?", (r["id"],))
+                if t["id"] not in hidden]
             tags = [t["name"] for t in trows]
             owner = con.execute("SELECT username FROM users WHERE id=?", (r["owner_id"],)).fetchone()
             safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in (r["title"] or ""))[:80].strip()
@@ -2506,6 +2577,8 @@ def list_rules(user: User = Depends(require_admin)):
     with connect() as con:
         # Personen-Regeln anderer (Familie) nur, wenn man deren Bestand sehen darf – der Name ist privat
         visible = set(auth.visible_owner_ids(con, user, "all"))
+        # Admin-Regeln (created_by NULL) gelten für alle Bestände und hängen ihren Namen an jedes passende Dokument –
+        # darum sieht sie jeder Admin (der Oberordner wird nur kopiert, wo er sichtbar ist: tagstore.resolve)
         rules = [dict(r) for r in con.execute(
             "SELECT r.id, r.pattern, r.word, r.created_by, t.name AS tag FROM rules r JOIN tags t ON t.id=r.tag_id ORDER BY r.id")
             if r["created_by"] is None or r["created_by"] in visible or user.id == 0]
@@ -2615,6 +2688,30 @@ def health(user: User = Depends(current_user)):
 
 
 # ---------- Web-Frontend ----------
+def _inline_script_hashes() -> str:
+    """sha256-Prüfsummen der Inline-Skripte in index.html (heute nur das Theme-Skript im <head>, das vor dem ersten
+    Zeichnen hell/dunkel setzt) – aus der ausgelieferten Datei gerechnet, damit eine Änderung dort nichts bricht."""
+    import base64
+    import hashlib
+    import re as _re
+    try:
+        html_text = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.encode("utf-8")).digest()).decode() + "'"
+                    for m in _re.findall(r"<script>(.*?)</script>", html_text, _re.S))
+
+
+# Content-Security-Policy der Web-App (15.12.2026): Skripte nur von hier (kein eingeschleustes <script>, keine
+# on…-Attribute, kein eval), Verbindungen nur zum eigenen Server, keine fremden Seiten einbetten oder einbinden.
+# style-src braucht 'unsafe-inline' (style="…" in den Ansichten); Bilder auch data: (Pfeile im CSS) und blob:.
+# Die PDF-Ansicht ist ein iframe derselben Seite. Die e2e-Tests scheitern bei jedem CSP-Verstoß (e2e/conftest.py).
+APP_CSP = ("default-src 'self'; script-src 'self' " + _inline_script_hashes() + "; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-src 'self' blob:; "
+           "media-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; "
+           "form-action 'self'; frame-ancestors 'self'")
+
+
 @app.middleware("http")
 async def no_stale_frontend(request: Request, call_next):
     """Browser sollen HTML/JS/CSS nach jedem Deploy neu prüfen: ein altes index.html mit neuem app.js
@@ -2622,6 +2719,8 @@ async def no_stale_frontend(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/app"):
         response.headers["Cache-Control"] = "no-cache"
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers.setdefault("Content-Security-Policy", APP_CSP)
     # Grundschutz für alle Antworten (14.12.2026): Typen nicht raten, nicht in fremde Seiten einbetten (die
     # PDF-Ansicht ist ein iframe derselben Seite), keine Adressen an fremde Seiten weitergeben. Strengere Werte
     # der Freigabe-Seiten (/s/…: DENY, no-referrer) bleiben.

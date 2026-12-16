@@ -67,33 +67,47 @@ def create_user(con, username: str, display_name: str, password: str, is_admin: 
     return User.from_row(con.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
-LOGIN_MAX_FAILS = 5
-LOGIN_WINDOW_MIN = 10
+# Anmeldesperre (15.12.2026, app/attempts.py): früher fünf Fehlversuche je IP *oder* Benutzername → zehn Minuten Sperre –
+# damit konnte jeder im Heimnetz ein fremdes Konto aussperren. Jetzt:
+# - je IP und Name: wachsende Wartezeit (5 frei, dann 1, 2, 4 … Minuten, höchstens eine Stunde) – das eigentliche Limit,
+#   gilt für jeden, auch hinter einem Proxy, der alle Besucher mit einer IP zeigt;
+# - je IP über alle Namen: höchstens LOGIN_IP_LIMIT in zehn Minuten (Namen durchprobieren);
+# - je Name über alle IPs: nach LOGIN_USER_LIMIT Fehlversuchen in 24 Stunden ebenfalls wachsende Wartezeit (verteiltes
+#   Raten, auch von Zwei-Faktor-Codes) – aber nur für IPs, von denen das Konto gerade angemeldet ist: die eigenen
+#   Geräte kommen weiter hinein. Passwort ändern oder zurücksetzen setzt die Zähler des Kontos zurück.
+# Die IP kommt aus clientip (vertraute Proxys, Standard: private Netze – siehe README „Reverse proxy“).
+LOGIN_IP_LIMIT = 20
+LOGIN_IP_WINDOW_MIN = 10
+LOGIN_USER_LIMIT = 50
 
 
-def _attempt_keys(ip: str, username: str) -> list[str]:
-    """Sperr-Schlüssel für Fehlversuche: IP und Benutzername. In der öffentlichen Demo nur die IP – sonst könnte
-    jeder im Internet das gemeinsame Konto (z. B. das der App-Prüfer) mit fünf falschen Passwörtern sperren."""
-    keys = [f"ip:{ip}"]
-    if not config.DEMO:
-        keys.append(f"user:{username.strip().lower()}")
-    return keys
+def _attempt_keys(ip: str, username: str) -> tuple[str, str, str]:
+    name, ip = username.strip().lower()[:100], (ip or "")[:64]
+    return f"pair:{ip}|{name}", f"ip:{ip}", f"user:{name}"
+
+
+def _known_ip(con, ip: str, username: str) -> bool:
+    return bool(ip) and con.execute("SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id "
+                                    "WHERE u.username = ? AND s.ip = ? LIMIT 1", (username.strip(), ip)).fetchone() is not None
 
 
 def login_locked(con, ip: str, username: str) -> int:
-    """Sekunden bis zur Freigabe, 0 wenn nicht gesperrt."""
-    # Nur die eigenen Schlüssel – Freigabe- und Briefkasten-Zähler haben ein eigenes 15-Minuten-Fenster
-    con.execute("DELETE FROM login_attempts WHERE at < datetime('now', ?) AND (key LIKE 'ip:%' OR key LIKE 'user:%')",
-                (f"-{LOGIN_WINDOW_MIN} minutes",))
-    for key in _attempt_keys(ip, username):
-        row = con.execute(
-            "SELECT COUNT(*) AS n, MAX(at) AS last FROM login_attempts WHERE key=?", (key,)
-        ).fetchone()
-        if row["n"] >= LOGIN_MAX_FAILS:
-            rem = con.execute("SELECT CAST((julianday(?) + ?/1440.0 - julianday('now')) * 86400 AS INT) AS s",
-                              (row["last"], LOGIN_WINDOW_MIN)).fetchone()["s"]
-            return max(int(rem or 0), 1)
-    return 0
+    """Sekunden bis zum nächsten erlaubten Versuch, 0 wenn frei."""
+    from . import attempts
+    attempts.prune(con)
+    pair, ip_key, user_key = _attempt_keys(ip, username)
+    wait = max(attempts.backoff(con, pair), attempts.window_wait(con, ip_key, LOGIN_IP_LIMIT, LOGIN_IP_WINDOW_MIN))
+    # In der öffentlichen Demo teilen sich alle ein Konto – dort nie über den Namen bremsen
+    if not config.DEMO and not _known_ip(con, ip, username):
+        wait = max(wait, attempts.backoff(con, user_key, free=LOGIN_USER_LIMIT))
+    return wait
+
+
+def clear_user_attempts(con, username: str) -> None:
+    """Nach einem Passwort-Reset: Zähler des Kontos (alle IPs) zurücksetzen."""
+    name = username.strip().lower()[:100]
+    con.execute("DELETE FROM login_attempts WHERE key = ? OR key LIKE ? ESCAPE '\\'",
+                (f"user:{name}", "pair:%|" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")))
 
 
 # Zwei-Faktor-Anmeldung (14.12.2026, app/twofactor.py): Passwort stimmt, aber der Code fehlt bzw. ist falsch
@@ -115,7 +129,9 @@ def login(con, username: str, password: str, label: str, ip: str = "", code: Opt
         if not twofactor.check_code(con, row, code):
             con.executemany("INSERT INTO login_attempts(key) VALUES (?)", [(k,) for k in _attempt_keys(ip, username)])
             return BAD_CODE
-    con.execute("DELETE FROM login_attempts WHERE key IN (?, ?)", (f"ip:{ip}", f"user:{username.strip().lower()}"))
+    # Nur den Zähler dieser IP für dieses Konto – IP- und Namens-Zähler laufen weiter (sonst setzte eine erfolgreiche
+    # Anmeldung mit dem eigenen Konto das Durchprobieren fremder Namen bzw. verteiltes Raten zurück)
+    con.execute("DELETE FROM login_attempts WHERE key = ?", (_attempt_keys(ip, username)[0],))
     return new_session(con, row["id"], label, ip)
 
 
@@ -245,7 +261,7 @@ def _cli(argv: list[str], read=None) -> int:
             return 2
         con.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(pw), row["id"]))
         con.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
-        con.execute("DELETE FROM login_attempts WHERE key=?", (f"user:{row['username'].strip().lower()}",))
+        clear_user_attempts(con, row["username"])
     print("Passwort geändert – alle Geräte dieses Kontos sind abgemeldet")
     return 0
 

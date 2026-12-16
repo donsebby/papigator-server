@@ -23,6 +23,12 @@ def tag_tree(con) -> dict[int, tuple[str, int | None]]:
     return {r["id"]: (r["name"], r["parent_id"]) for r in con.execute("SELECT id, name, parent_id FROM tags")}
 
 
+def visible_tree(tree: dict[int, tuple[str, int | None]], hidden: set[int]) -> dict[int, tuple[str, int | None]]:
+    """Baum ohne die Tags, die der Nutzer nicht sehen darf; ein verborgener Oberordner wird abgeschnitten (der Ordner
+    steht dann oben – wie in GET /tags). Für Exporte, Aufräumen und alles, was Pfade oder Namen ausgibt (15.12.2026)."""
+    return {i: (n, None if p in hidden else p) for i, (n, p) in tree.items() if i not in hidden}
+
+
 def path_of(tree: dict[int, tuple[str, int | None]], tag_id: int) -> list[str]:
     """Namen von der Wurzel bis zum Tag; bricht Kreise sicherheitshalber ab."""
     out, seen = [], set()

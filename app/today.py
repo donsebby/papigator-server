@@ -10,22 +10,52 @@
   Besitzer übernimmt), mit den Namen der Einwerfenden.
 - year_ago: Briefe von heute vor einem Jahr bis zwei Wochen danach – Jährliches, das bald wieder kommt.
 - week: die letzten 7 Tage: neu abgelegt, erledigte Fristen, Fristen der nächsten 7 Tage.
-- system (nur Admins, nur bei Problemen): Sicherung überfällig, KI-Erkennung fehlgeschlagen, Dokumente mit Fehler.
+- system (nur Admins, nur bei Problemen): Sicherung überfällig, KI-Erkennung fehlgeschlagen, Dokumente mit Fehler,
+  wenig freier Speicher im Daten- oder Sicherungsordner (`disk`, 15.12.2026; unter DISK_MIN_FREE oder DISK_MIN_SHARE frei).
+  iPhone-Apps vor Build DISK_IOS_SINCE kennen `disk` nicht (sie zeigten „Dokumente mit Fehler“) und bekommen es nicht.
 „Zuletzt angesehen“ merkt sich jedes Gerät selbst (Web localStorage, App UserDefaults) – der Server weiß davon nichts.
 """
 import datetime as dt
+import shutil
+from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
-from . import auth, extras
+from . import auth, config, extras
 from . import backup as backupmod
 from .auth import User, current_user
 from .db import connect
+from .whatsnew import ios_build
 
 router = APIRouter()
 
 CANCEL_DAYS = 56
 YEAR_AGO_AHEAD = 14
+DISK_MIN_FREE = 2 * 1024 ** 3   # unter 2 GB frei …
+DISK_MIN_SHARE = 0.05           # … oder unter 5 % frei: Warnung
+DISK_IOS_SINCE = 76             # erster App-Build, der `disk` anzeigen kann
+
+
+def disk_problems() -> list[dict]:
+    """Daten- und Sicherungsordner mit wenig freiem Platz (je Dateisystem einmal; fehlende Ordner zählen nicht)."""
+    out, seen = [], set()
+    places = [("data", config.DATA_DIR)]
+    bdir = backupmod.settings()["dir"]
+    if bdir:
+        places.append(("backup", Path(bdir)))
+    for where, path in places:
+        try:
+            st = path.stat()
+            usage = shutil.disk_usage(path)
+        except OSError:
+            continue
+        if st.st_dev in seen:
+            continue
+        seen.add(st.st_dev)
+        if usage.total and (usage.free < DISK_MIN_FREE or usage.free / usage.total < DISK_MIN_SHARE):
+            out.append({"kind": "disk", "where": where, "free_bytes": usage.free,
+                        "free_share": round(usage.free / usage.total, 3)})
+    return out
 
 
 def _marks(ids) -> str:
@@ -36,7 +66,7 @@ def tax_year(today: dt.date) -> int:
     return today.year - 1 if today.month <= 7 else today.year
 
 
-def build(con, user: User, today: dt.date | None = None) -> dict:
+def build(con, user: User, today: dt.date | None = None, ios: int | None = None) -> dict:
     today = today or dt.date.today()
     owners = auth.visible_owner_ids(con, user, "all")
     m = _marks(owners)
@@ -97,13 +127,15 @@ def build(con, user: User, today: dt.date | None = None) -> dict:
         errors = con.execute("SELECT COUNT(*) FROM documents WHERE deleted_at IS NULL AND status='error'").fetchone()[0]
         if errors:
             problems.append({"kind": "errors", "count": errors})
+        if ios is None or ios >= DISK_IOS_SINCE:
+            problems += disk_problems()
     out["system"] = problems
     return out
 
 
 @router.get("/today/extras")
-def today_extras(user: User = Depends(current_user)):
+def today_extras(request: Request, user: User = Depends(current_user)):
     if user.id == 0:
         return {"cancel": [], "tax": None, "inbox": None, "year_ago": [], "week": None, "system": []}
     with connect() as con:
-        return build(con, user)
+        return build(con, user, ios=ios_build(request.headers.get("user-agent")))

@@ -108,12 +108,60 @@ def _seed(base: str) -> None:
     c.delete(f"/documents/{trash['id']}", headers=h).raise_for_status()
 
 
+CSP_ERRORS: list[str] = []
+
+
+def _wait_for_function(self, expression, *, arg=None, timeout=None, polling=None):
+    """Ersatz für Page.wait_for_function: Playwright wertet die Bedingung beim Nachfragen mit eval aus – das verbietet die
+    Content-Security-Policy der Web-App (kein 'unsafe-eval'). page.evaluate läuft über DevTools und ist nicht betroffen."""
+    import time as _time
+    from playwright.sync_api import TimeoutError as PwTimeout
+    deadline = _time.monotonic() + (30000 if timeout is None else timeout) / 1000
+    while True:
+        try:
+            if self.evaluate(expression) if arg is None else self.evaluate(expression, arg):
+                return True
+        except Exception:
+            if _time.monotonic() > deadline:
+                raise
+        if _time.monotonic() > deadline:
+            raise PwTimeout(f"wait_for_function: {expression[:80]} wurde nicht wahr")
+        self.wait_for_timeout(50)
+
+
+from playwright.sync_api import Page as _Page  # noqa: E402
+_Page.wait_for_function = _wait_for_function
+
+
+class _CspWatchingBrowser:
+    """Jeder Browser-Kontext meldet Verstöße gegen die Content-Security-Policy (15.12.2026) – Chromium schreibt sie
+    nur in die Konsole, ein Test merkte sie sonst nicht (z. B. ein blockiertes Inline-Skript)."""
+
+    def __init__(self, b):
+        self._b = b
+
+    def new_context(self, *a, **k):
+        ctx = self._b.new_context(*a, **k)
+        ctx.on("console", lambda m: CSP_ERRORS.append(m.text) if "Content Security Policy" in m.text else None)
+        return ctx
+
+    def __getattr__(self, name):
+        return getattr(self._b, name)
+
+
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
         b = p.chromium.launch()
-        yield b
+        yield _CspWatchingBrowser(b)
         b.close()
+
+
+@pytest.fixture(autouse=True)
+def no_csp_violations():
+    CSP_ERRORS.clear()
+    yield
+    assert not CSP_ERRORS, "CSP-Verstoß: " + " | ".join(CSP_ERRORS)
 
 
 @pytest.fixture

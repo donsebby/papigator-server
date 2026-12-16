@@ -1,4 +1,5 @@
 import logging
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     at         TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_login_attempts ON login_attempts(key, at);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_at ON login_attempts(at);   -- Aufräumen nach 24 h (attempts.prune)
 
 -- Globale Einstellungen (key/value)
 CREATE TABLE IF NOT EXISTS settings (
@@ -566,15 +568,47 @@ CREATE INDEX IF NOT EXISTS idx_demo_uploads ON demo_uploads(user_id, at);
     with sqlite3.connect(DB_PATH) as con:
         con.execute(tagmigrate.UNIQUE_INDEX)
         con.execute("CREATE INDEX IF NOT EXISTS idx_tags_owner ON tags(owner_id)")
+        # Oberordner nur aus demselben Bestand oder gemeinsam (15.12.2026, Ordnernamen-Leck): Personen sind die einzigen
+        # Tags über Bestände hinweg. Hing „Mia“ in einem privaten Ordner von Alex, bekamen Sams Mia-Dokumente diesen
+        # Ordner mit – und jeder, der Sams Bestand sieht, fand den Namen (Export, Filter, Zusammenführen …).
+        old_sql = con.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='document_tags_parents'").fetchone()
+        if old_sql is None or "owner_id" not in old_sql[0]:
+            con.execute("DROP TRIGGER IF EXISTS document_tags_parents")
+            con.execute(PARENT_TRIGGER)
+        if not con.execute("SELECT 1 FROM settings WHERE key='parents_same_pot_v1'").fetchone():
+            con.execute("PRAGMA recursive_triggers=ON")
+            refresh_parent_tags(con)
+            con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('parents_same_pot_v1', '1')")
+        if not con.execute("SELECT 1 FROM settings WHERE key='history_tags_scrub_v1'").fetchone():
+            con.row_factory = sqlite3.Row
+            from .history import scrub_tag_history
+            n = scrub_tag_history(con)
+            con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('history_tags_scrub_v1', ?)", (str(n),))
+
+
+# Oberordner nur, wenn er gemeinsam ist oder im Bestand des Dokuments liegt (sonst endet die Kette dort)
+PARENT_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS document_tags_parents AFTER INSERT ON document_tags BEGIN
+  INSERT OR IGNORE INTO document_tags(document_id, tag_id, source)
+  SELECT new.document_id, t.parent_id, 'parent' FROM tags t JOIN tags p ON p.id = t.parent_id
+  WHERE t.id = new.tag_id
+    AND (p.owner_id IS NULL OR p.owner_id = (SELECT owner_id FROM documents WHERE id = new.document_id));
+END"""
 
 
 def add_parent_tags(con) -> int:
-    """Allen Dokumenten die Oberordner ihrer Tags geben (nach dem Verschieben eines Ordners oder einmalig)."""
+    """Allen Dokumenten die Oberordner ihrer Tags geben (nach dem Verschieben eines Ordners oder einmalig) – wie der
+    Trigger nur gemeinsame Oberordner und solche aus dem Bestand des Dokuments."""
+    # Datenbank vor „Tags je Bestand“ (noch ohne tags.owner_id, z. B. die Umstellung tags_parents_v1 sehr alter Stände):
+    # dort gab es nur gemeinsame Tags
+    has_owner = any(r[1] == "owner_id" for r in con.execute("PRAGMA table_info(tags)"))
+    ok = "(p.owner_id IS NULL OR p.owner_id = d.owner_id)" if has_owner else "1"
     return con.execute(
         "WITH RECURSIVE anc(doc, id, depth) AS ("
-        " SELECT dt.document_id, t.parent_id, 1 FROM document_tags dt JOIN tags t ON t.id = dt.tag_id WHERE t.parent_id IS NOT NULL"
+        " SELECT dt.document_id, t.parent_id, 1 FROM document_tags dt JOIN tags t ON t.id = dt.tag_id"
+        f" JOIN tags p ON p.id = t.parent_id JOIN documents d ON d.id = dt.document_id WHERE {ok}"
         " UNION SELECT anc.doc, t.parent_id, anc.depth + 1 FROM anc JOIN tags t ON t.id = anc.id"
-        " WHERE t.parent_id IS NOT NULL AND anc.depth < 50) "
+        f" JOIN tags p ON p.id = t.parent_id JOIN documents d ON d.id = anc.doc WHERE {ok} AND anc.depth < 50) "
         "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) SELECT doc, id, 'parent' FROM anc").rowcount
 
 
@@ -698,11 +732,12 @@ def _variants(word: str) -> list[str]:
     return out
 
 
-def search_where(con, q: str) -> tuple[list[str], list, str, str]:
+def search_where(con, q: str, hidden_tags=()) -> tuple[list[str], list, str, str]:
     """Bedingungen für die Volltextsuche: (where, params, Ausschnitt-Query Wortindex, Ausschnitt-Query Teilwörter).
     Jedes Wort muss vorkommen – am Wortanfang, mitten im Wort (ab TRIGRAM_MIN Zeichen, keine reinen Zahlen)
     oder als Tag/Ordner. „Kfz-Versicherung“ zählt als zwei Wörter. Ein Minus davor schließt aus."""
     where, params, snip_w, snip_t = [], [], [], []
+    hidden_json = json.dumps(sorted(hidden_tags))
     tri = has_trigram(con)
     include, _ = fts_terms(q)
     words = []
@@ -721,9 +756,10 @@ def search_where(con, q: str) -> tuple[list[str], list, str, str]:
             args.append(tq)
             snip_t.append(tq)
         like = w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        # Tags, die der Suchende nicht sieht, zählen nicht (sonst fände ein geratener fremder Ordnername etwas)
         ors.append("d.id IN (SELECT dt.document_id FROM document_tags dt JOIN tags t ON t.id = dt.tag_id "
-                   "WHERE t.name LIKE ? ESCAPE '\\')")
-        args.append(like)
+                   "WHERE t.name LIKE ? ESCAPE '\\' AND t.id NOT IN (SELECT value FROM json_each(?)))")
+        args += [like, hidden_json]
         where.append("(" + " OR ".join(ors) + ")")
         params += args
     xq = fts_exclude_query(q)

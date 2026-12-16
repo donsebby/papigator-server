@@ -108,13 +108,13 @@ def test_rate_limit_and_total(client, admin, monkeypatch):
 
 
 def test_password_expiry_and_revocation(client, admin):
-    link = admin.post("/links", json={"kind": "upload", "password": "geheim1"}).json()
+    link = admin.post("/links", json={"kind": "upload", "password": "geheim123"}).json()
     client.cookies.clear()
     assert "Passwort" in client.get(_path(link)).text
     r = _send(client, link, ("x.pdf", make_pdf("ohne pw"), "application/pdf"))
     assert r.status_code == 303 and "ok=" not in r.headers["location"]
     assert admin.get("/documents").json() == []
-    client.post(f"{_path(link)}/unlock", data={"password": "geheim1"})
+    client.post(f"{_path(link)}/unlock", data={"password": "geheim123"})
     assert _send(client, link, ("x.pdf", make_pdf("mit pw"), "application/pdf")).headers["location"].endswith("ok=1")
     # Abgelaufen
     with sqlite3.connect(config.DB_PATH) as con:

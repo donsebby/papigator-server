@@ -31,14 +31,20 @@ from starlette.datastructures import UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import auth, config, folders, processing, security
+from . import attempts, auth, config, folders, processing, security
 from .auth import User, current_user
 from .db import connect, get_setting
 from .inbox import temp_path as _temp_path  # noqa: E402  mkstemp ohne offenen Deskriptor
 
 router = APIRouter()   # Verwaltung, nur angemeldet
 public = APIRouter()   # öffentlich: alles unter /s/ – läuft auch allein als share_app auf eigenem Port
-MAX_PW_FAILS = 10
+# Passwort-Links (15.12.2026): neue Links brauchen mindestens 8 Zeichen (ältere mit 4–7 gelten weiter). Falsche Passwörter
+# bremsen je Link und IP mit wachsender Wartezeit (attempts.backoff) statt den Link für alle zu sperren – vorher konnte
+# jeder, der den Link hat, den Empfänger mit zehn Fehlversuchen aussperren. Über alle IPs nach MAX_PW_FAILS_LINK
+# Fehlversuchen am Tag ebenfalls wachsende Wartezeit (verteiltes Raten) statt einer Tagessperre; wer schon entsperrt
+# hat, behält sein Cookie.
+MIN_PASSWORD = 8
+MAX_PW_FAILS_LINK = 100
 MAX_SELECTION = 500
 UPLOAD_MAX_MB = 20          # pro Datei
 UPLOAD_MAX_REQUEST_MB = 50  # pro Sendung (der Reverse-Proxy muss mindestens so viel durchlassen)
@@ -233,8 +239,8 @@ def create_link(body: LinkIn, request: Request, user: User = Depends(current_use
             name = body.name or "Briefkasten"
         else:
             raise HTTPException(400, "kind muss doc, docs, tag, view oder upload sein")
-        if body.password is not None and 0 < len(body.password) < 4:
-            raise HTTPException(400, "Das Passwort braucht mindestens 4 Zeichen")
+        if body.password is not None and 0 < len(body.password) < MIN_PASSWORD:
+            raise HTTPException(400, f"Das Passwort braucht mindestens {MIN_PASSWORD} Zeichen")
         days = body.expires_days or 0
         if days < 0 or days > 3650:
             raise HTTPException(400, "Ablauf zwischen 1 und 3650 Tagen")
@@ -498,14 +504,14 @@ async def public_unlock(token: str, request: Request):
     password = str(form.get("password") or "")[:256]
     with connect() as con:
         row = _load(con, token)
-        key = f"share:{row['id']}"
-        con.execute("DELETE FROM login_attempts WHERE at < datetime('now', '-15 minutes')")
-        fails = con.execute("SELECT COUNT(*) FROM login_attempts WHERE key=?", (key,)).fetchone()[0]
-        if fails >= MAX_PW_FAILS:
+        key, ip_key = f"share:{row['id']}", f"share:{row['id']}|{_client_ip(request)[:64]}"
+        attempts.prune(con)
+        if attempts.backoff(con, ip_key) or attempts.backoff(con, key, free=MAX_PW_FAILS_LINK):
             return RedirectResponse(f"/s/{token}?error=locked", status_code=303)
         if not row["password_hash"] or not auth.verify_password(password, row["password_hash"]):
-            con.execute("INSERT INTO login_attempts(key) VALUES (?)", (key,))
+            attempts.add(con, key, ip_key)
             return RedirectResponse(f"/s/{token}?error=pw", status_code=303)
+        attempts.clear(con, ip_key)
         resp = RedirectResponse(f"/s/{token}", status_code=303)
         resp.set_cookie(_cookie_name(row["id"]), _cookie_value(con, token), max_age=7 * 86400, httponly=True,
                         samesite="lax", secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https",
@@ -589,8 +595,8 @@ async def public_upload(token: str, request: Request):
         if not owner:
             raise HTTPException(404)
         key = f"upload:{row['id']}"
-        con.execute("DELETE FROM login_attempts WHERE at < datetime('now', '-15 minutes')")
-        count = lambda k: con.execute("SELECT COUNT(*) FROM login_attempts WHERE key=?", (k,)).fetchone()[0]
+        attempts.prune(con)
+        count = lambda k: attempts.count(con, k, 15)
         if count(key) >= UPLOAD_MAX_PER_15MIN or count(ip_key) >= UPLOAD_MAX_PER_IP \
                 or _uploading[row["id"]] >= UPLOAD_MAX_PARALLEL:
             return RedirectResponse(f"{back}?error=rate", status_code=303)
@@ -626,7 +632,7 @@ async def public_upload(token: str, request: Request):
             r = con.execute("SELECT upload_count FROM share_links WHERE id=?", (link_id,)).fetchone()
             if not r:
                 raise HTTPException(404)
-            recent = con.execute("SELECT COUNT(*) FROM login_attempts WHERE key=?", (key,)).fetchone()[0]
+            recent = attempts.count(con, key, 15)
             if recent - 1 + len(files) > UPLOAD_MAX_PER_15MIN:  # -1: die Sendung selbst zählt schon
                 return RedirectResponse(f"{back}?error=rate", status_code=303)
             if (r["upload_count"] or 0) + len(files) > UPLOAD_MAX_TOTAL:

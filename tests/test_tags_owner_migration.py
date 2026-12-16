@@ -19,7 +19,10 @@ def _old_world(alex, sam, kim):
         ("k_anwalt", kim), ("a_mia", alex), ("s_mia", sam), ("a_notfall", alex), ("k_trash", kim))}
     con = sqlite3.connect(DB_PATH, isolation_level=None)
     con.execute("PRAGMA foreign_keys=OFF")
-    trig = con.execute("SELECT sql FROM sqlite_master WHERE name='document_tags_parents'").fetchone()[0]
+    # Trigger, wie ihn eine Datenbank von damals hatte (ohne Bestands-Prüfung, die kam erst 15.12.2026)
+    trig = ("CREATE TRIGGER document_tags_parents AFTER INSERT ON document_tags BEGIN "
+            "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
+            "SELECT new.document_id, parent_id, 'parent' FROM tags WHERE id = new.tag_id AND parent_id IS NOT NULL; END")
     con.execute("DROP TRIGGER document_tags_parents")
     con.execute("DELETE FROM document_tags")
     con.execute("DROP TABLE tags")
@@ -213,7 +216,10 @@ def test_migration_does_not_reveal_parent_hidden_before(admin, sam, make_user):
     ds, dk = sam.upload(text="s", title="S").json()["id"], kim.upload(text="k", title="K").json()["id"]
     con = sqlite3.connect(DB_PATH, isolation_level=None)
     con.execute("PRAGMA foreign_keys=OFF")
-    trig = con.execute("SELECT sql FROM sqlite_master WHERE name='document_tags_parents'").fetchone()[0]
+    # Trigger, wie ihn eine Datenbank von damals hatte (ohne Bestands-Prüfung, die kam erst 15.12.2026)
+    trig = ("CREATE TRIGGER document_tags_parents AFTER INSERT ON document_tags BEGIN "
+            "INSERT OR IGNORE INTO document_tags(document_id, tag_id, source) "
+            "SELECT new.document_id, parent_id, 'parent' FROM tags WHERE id = new.tag_id AND parent_id IS NOT NULL; END")
     con.execute("DROP TRIGGER document_tags_parents")
     con.execute("DELETE FROM document_tags")
     con.execute("DROP TABLE tags")

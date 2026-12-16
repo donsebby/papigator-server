@@ -1807,6 +1807,7 @@ function todayExtraCards(x) {
   if (x) {
     if (x.system?.length && state.me?.is_admin && !todayOff("system")) {
       const line = (p) => p.kind === "backup" ? tr("Letzte Sicherung ist älter als zwei Tage")
+        : p.kind === "disk" ? tr(p.where === "backup" ? "Wenig Platz im Sicherungsordner: {free} frei" : "Wenig Platz im Datenordner: {free} frei", { free: fmtBytes(p.free_bytes) })
         : p.kind === "ai" ? trn(p.count, "1 Dokument: KI-Erkennung fehlgeschlagen", "{n} Dokumente: KI-Erkennung fehlgeschlagen")
         : trn(p.count, "1 Dokument mit Fehler", "{n} Dokumente mit Fehler");
       out.top += `<button class="t-alert t-system" data-act="system"><span class="t-ic">${T_ALARM}</span><span class="t-rv"><b>${esc(tr("Systemzustand"))}</b><small>${esc(x.system.map(line).join(" · "))}</small></span><span aria-hidden="true">›</span></button>`;
@@ -1947,7 +1948,7 @@ async function dueViewClick(e) {
     case "customize": openSettingsSection("s-today-sect"); break;
     // Ein Klick (02.12.2026): das Steuerjahr der Karte, nur Steuerrelevantes, alles Sichtbare – wie die Karte zählt
     case "tax": window.location.href = packageUrl({ scope: "all", year: el.dataset.year || taxYear(), tax: "true" }); break;
-    case "system": openSettingsSection(today.data?.extra?.system?.some((p) => p.kind === "backup") ? "s-storage" : "s-ai"); break;
+    case "system": openSettingsSection(today.data?.extra?.system?.some((p) => p.kind === "backup" || p.kind === "disk") ? "s-storage" : "s-ai"); break;
   }
 }
 $("#todayview").addEventListener("click", dueViewClick);

@@ -173,7 +173,8 @@ def suggestions(lang: str = "de", user: User = Depends(current_user)):
     today = dt.date.today()
     with connect() as con:
         owners = _editable(con, user)
-        tree = folders.tag_tree(con)
+        hidden = folders.hidden_tag_ids(con, auth.visible_owner_ids(con, user, "all"))
+        tree = folders.visible_tree(folders.tag_tree(con), hidden)   # fremde, verborgene Ordner zählen nicht (15.12.2026)
         custom = {r["tag_id"]: r["years"] for r in con.execute("SELECT tag_id, years FROM retention")}
         never_ids = {r[0] for r in con.execute("SELECT id FROM tags WHERE kind='emergency'")}
         tags_of: dict[int, list[int]] = {}
@@ -189,7 +190,8 @@ def suggestions(lang: str = "de", user: User = Depends(current_user)):
         for r in con.execute(
                 f"SELECT dt.document_id, dt.tag_id FROM document_tags dt JOIN documents d ON d.id=dt.document_id "
                 f"WHERE d.owner_id IN ({marks}) AND d.deleted_at IS NULL", owners):
-            tags_of.setdefault(r[0], []).append(r[1])
+            if r[1] not in hidden:
+                tags_of.setdefault(r[0], []).append(r[1])
         groups: dict[str, dict] = {}
         for d in rows:
             rule = money_rule(d, decide(tree, custom, tags_of.get(d["id"], []), never_ids))
@@ -203,7 +205,7 @@ def suggestions(lang: str = "de", user: User = Depends(current_user)):
             g = groups.setdefault(rule[0], {"key": rule[0], "label": rule[1] if rule[0].startswith("tag:") else _t(rule[1], en),
                                             "years": rule[2], "basis": _t(rule[3], en),
                                             "custom": rule[0].startswith("tag:"), "documents": []})
-            doc = serialize(con, d, user)
+            doc = serialize(con, d, user, hidden)
             doc["keep_until"] = until.isoformat()
             g["documents"].append(doc)
     out = sorted(groups.values(), key=lambda g: (-len(g["documents"]), g["label"].lower()))

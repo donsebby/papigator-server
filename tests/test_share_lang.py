@@ -46,7 +46,7 @@ def test_share_page_in_english(client, admin):
 
 def test_password_and_dropbox_pages_in_english(client, admin):
     doc = admin.upload("Steuer", "Steuer").json()
-    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim1"}).json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"], "password": "geheim123"}).json()
     client.cookies.clear()
     page = client.get(_path(link) + "?error=pw", headers={"Accept-Language": "en"}).text
     assert "password protected" in page and "Wrong password." in page and ">Open<" in page

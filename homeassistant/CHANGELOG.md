@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026.12.16
+
+- Today: admins see a warning when the data or backup folder runs low on disk space (under 2 GB or 5 % free).
+  iPhone apps before the next version don't get it
+- Sign-in: wrong passwords no longer lock an account for everyone. Each device waits a little longer after every
+  failed attempt (1, 2, 4 … minutes, at most an hour); devices that signed in before always get through, so nobody on
+  the network can lock you out. Guessing from many addresses is still capped per account
+- Password-protected share links: new links need at least 8 characters (existing links keep working). Wrong passwords
+  slow down only that visitor instead of locking the link for the recipient
+- Web app: a Content-Security-Policy blocks injected scripts (only the app's own scripts run, connections only
+  to your server)
+- Paperless-ngx import, checked against real exports from Paperless-ngx 3.6: for documents with several versions
+  the newest one is imported (before: the oldest), document notes come along, and exports without files
+  (`--data-only`) or packed with zstd get a clear message
+- Restore: restoring a backup onto a freshly set up server no longer drops all share and mailbox links, calendar
+  subscriptions, invitations and device sign-ins
+- Folders and people: a private folder no longer shows up for other people when a person (shared between accounts)
+  sits inside it. Before, the folder name could appear on their documents, in exports, filters and the clean-up list.
+  Saving a document's tags now keeps people as people and never drops tags you can't see
+- Updated dependencies: FastAPI 0.168.1, Uvicorn 0.58.0, PyYAML 6.0.5, markdown-it-py 4.4.0
+
 ## 2026.12.15
 
 - “What's new” in the iPhone app 1.0.4: search inside PDFs, sign-in code and formatted notes. Older

@@ -155,3 +155,28 @@ def test_restore_does_not_revive_revoked_access(admin, sam, client, tmp_path):
     client.cookies.clear()
     assert client.get(urlparse(link["url"]).path).status_code in (404, 410) or "abgelaufen" in client.get(urlparse(link["url"]).path).text.lower()
     assert admin.get("/auth/me").status_code == 200
+
+
+def test_restore_on_new_server_keeps_links_and_devices(admin, tmp_path):
+    """Wiederherstellungs-Probe 15.12.2026: Auf einem neu aufgesetzten Server (kein gemeinsames Konto mit der Sicherung)
+    gingen alle Freigabe-/Briefkasten-Links, Kalender-Abos und Geräte-Anmeldungen verloren – sie galten als widerrufen."""
+    import sqlite3
+    from app import backup as backupmod, config
+    target = tmp_path / "backup"
+    target.mkdir()
+    admin.patch("/settings", json={"backup_dir": str(target)})
+    doc = admin.upload("probe", "Probe").json()
+    link = admin.post("/links", json={"kind": "doc", "target": doc["id"]}).json()
+    admin.post("/settings/backup/run")
+    name = _wait_backup(admin)["snapshots"][0]["name"]
+    # „Neuer Server“: alle Konten, Sitzungen und Links weg, ein neues Admin-Konto mit anderer Anlegezeit
+    con = sqlite3.connect(config.DB_PATH)
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("DELETE FROM share_links"); con.execute("DELETE FROM sessions"); con.execute("DELETE FROM users")
+    con.execute("INSERT INTO users(id, username, display_name, password_hash, is_admin, created_at) "
+                "VALUES (1, 'neu', 'Neu', 'x', 1, '2000-01-01 00:00:00')")
+    con.commit(); con.close()
+    r = backupmod.restore(name)
+    assert r["same_install"] is False
+    assert admin.get("/auth/me").status_code == 200                 # Anmeldung aus der Sicherung gilt weiter
+    assert [l["id"] for l in admin.get("/links").json()] == [link["id"]]

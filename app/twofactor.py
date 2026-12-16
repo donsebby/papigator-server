@@ -6,7 +6,8 @@ einmalig zehn Wiederherstellungscodes notieren. Regeln:
 
 - Geheimnis nur verschlüsselt (`security.encrypt`), Wiederherstellungscodes nur als Prüfsumme; nichts davon im Log.
 - Ein Code gilt nur einmal (`totp_last`: zuletzt benutzter 30-Sekunden-Schritt) – abgefangene Codes taugen nichts.
-- Falsche Codes zählen wie falsche Passwörter (`login_attempts`, Sperre nach fünf in zehn Minuten).
+- Falsche Codes zählen wie falsche Passwörter (`login_attempts`, wachsende Wartezeit je IP und Konto, dazu höchstens
+  50 Fehlversuche je Konto und Tag von fremden IPs – `auth.login_locked`).
 - Ausschalten nur mit Passwort **und** Code (oder Wiederherstellungscode). Admins können es für andere Konten
   zurücksetzen (Handy verloren, Codes weg).
 - Gilt für die Anmeldung mit Passwort (Web und App). Wer über den Anmelde-Dienst (OIDC) kommt, hat dort schon

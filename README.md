@@ -349,6 +349,10 @@ docker compose exec -u papigator papigator python -m app.backup run        # bac
 docker compose exec -u papigator papigator python -m app.backup restore 2026-11-09_0300
 ```
 
+Restoring onto a freshly set up server (no account in common with the backup) keeps everything from the
+backup: share and mailbox links, calendar subscriptions, invitations and signed-in devices. Restoring an older
+snapshot on the same server keeps today's sign-ins and does not bring back links you revoked since.
+
 The secret key is intentionally not part of the snapshot – keep it separately. A backup on the same
 disk protects against mistakes, not against disk failure; mount a NAS folder as `/backup`
 (e.g. `/mnt/nas/papigator:/backup`).
@@ -417,8 +421,9 @@ stays in your network (use a VPN to reach it from outside).
   through a reverse proxy with HTTPS (Caddy, nginx, Traefik …), and only the path `/s/*`. Upload boxes
   accept files of up to 50 MB per request, so allow at least 51 MB request bodies on that route.
 - Behind a reverse proxy, pass `X-Forwarded-Proto: https`, `X-Forwarded-For` and `X-Real-IP`: the
-  session cookie is then marked `Secure`, and the login lockout (5 failed attempts → 10 minutes) uses
-  the real client IP. Without a proxy in front, these headers could be set by clients – another reason
+  session cookie is then marked `Secure`, and the login slowdown (after 5 failed attempts per address and
+  account a growing wait of 1, 2, 4 … minutes, at most an hour) uses the real client IP. If all clients reach
+  Papigator with one address (a proxy that doesn't pass these headers), they share that slowdown. Without a proxy in front, these headers could be set by clients – another reason
   not to expose the app directly. By default these headers are trusted from loopback and private networks;
   set `PAPIGATOR_TRUSTED_PROXIES` (comma-separated IPs or networks) to just your proxy if other devices
   in your network should not be able to fake them.

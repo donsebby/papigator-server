@@ -222,11 +222,14 @@ def test_login_lockout_only_per_ip(demo_on, family):
 
 
 def test_lockout_per_user_without_demo(family):
+    """Ohne Demo bremst der Name über alle IPs erst nach vielen Fehlversuchen (verteiltes Raten) – fünf Fehlversuche
+    einer fremden IP sperren das Konto nicht mehr (15.12.2026, siehe test_login_lockout.py)."""
     attacker = TestClient(app, client=("203.0.113.5", 40000))
     for _ in range(5):
         attacker.post("/auth/login", json={"username": "kim", "password": "falsch"})
+    assert attacker.post("/auth/login", json={"username": "kim", "password": PASSWORD}).status_code == 429
     reviewer = TestClient(app, client=("198.51.100.7", 40000))
-    assert reviewer.post("/auth/login", json={"username": "kim", "password": PASSWORD}).status_code == 429
+    assert reviewer.post("/auth/login", json={"username": "kim", "password": PASSWORD}).status_code == 200
 
 
 def test_demo_off_nothing_blocked(family):
