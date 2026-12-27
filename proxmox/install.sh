@@ -9,11 +9,15 @@
 #   PAPIGATOR_VERSION=2026.11.28.1   a specific release instead of the latest
 #   PAPIGATOR_TARBALL=/path/src.tgz  a local source archive (server folder as root) instead of a download
 #
+# Releases carry the source as papigator-server-<version>.tar.gz plus SHA256SUMS; the download must match its
+# checksum, otherwise nothing is installed. Older releases without them use GitHub's source archive.
+#
 # Layout: code /opt/papigator/server, Python /opt/papigator/venv, data /var/lib/papigator,
 # backups /var/backups/papigator, settings /etc/papigator.env, services papigator (+ papigator-share).
 set -euo pipefail
 
 REPO=donsebby/papigator-server
+DOWNLOAD=${PAPIGATOR_DOWNLOAD:-https://github.com/$REPO/releases/download}
 APP=/opt/papigator
 DATA=/var/lib/papigator
 BACKUP=/var/backups/papigator
@@ -58,8 +62,19 @@ else
       || die "could not look up the latest release on GitHub"
   fi
   say "Downloading Papigator $TAG …"
-  curl -fsSL "https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz" -o "$WORK/src.tgz" \
-    || die "download of $TAG failed"
+  NAME="papigator-server-${TAG#v}.tar.gz"
+  if curl -fsSL "$DOWNLOAD/$TAG/SHA256SUMS" -o "$WORK/SHA256SUMS" 2>/dev/null; then
+    curl -fsSL "$DOWNLOAD/$TAG/$NAME" -o "$WORK/$NAME" || die "download of $NAME failed"
+    WANT=$(awk -v n="$NAME" '$2 == n || $2 == "*" n {print $1}' "$WORK/SHA256SUMS")
+    GOT=$(sha256sum "$WORK/$NAME" | cut -d' ' -f1)
+    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || die "checksum of $NAME does not match SHA256SUMS – nothing installed"
+    say "Checksum OK"
+    mv "$WORK/$NAME" "$WORK/src.tgz"
+  else
+    say "Release $TAG has no checksums (older release) – using GitHub's source archive"
+    curl -fsSL "https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz" -o "$WORK/src.tgz" \
+      || die "download of $TAG failed"
+  fi
 fi
 mkdir "$WORK/src"
 tar -xzf "$WORK/src.tgz" -C "$WORK/src"

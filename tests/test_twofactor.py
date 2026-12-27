@@ -5,7 +5,7 @@ import pytest
 
 from app import twofactor
 from app.db import connect
-from conftest import PASSWORD
+from conftest import PASSWORD, login
 
 
 def _login(client, code=None, username="sam", password=PASSWORD):
@@ -156,3 +156,13 @@ def test_basic_security_headers(client):
         assert h["x-frame-options"] == "SAMEORIGIN", path
         assert h["referrer-policy"] == "same-origin", path
     assert client.get("/app/mascot.png").headers["content-type"] == "image/png"
+
+
+def test_enable_logs_out_other_devices(client, sam, admin):
+    """Einschalten meldet andere Geräte ab (die ohne Code angemeldet waren) – dieses bleibt, andere Konten auch."""
+    other = login(client, "sam")
+    assert other.get("/auth/me").status_code == 200
+    _enable(sam)
+    assert other.get("/auth/me").status_code == 401
+    assert sam.get("/auth/me").status_code == 200
+    assert admin.get("/auth/me").status_code == 200

@@ -11,6 +11,26 @@ PAPIGATOR_TARBALL=/tmp/papigator-src.tgz bash proxmox/install.sh
 echo "== second run (update) =="
 PAPIGATOR_TARBALL=/tmp/papigator-src.tgz bash proxmox/install.sh
 
+# Release download with checksum (27.12.2026), served locally like GitHub's release files: a wrong checksum stops
+# before anything changes, the right one updates
+echo "== release download with checksum =="
+REL=/tmp/rel/v9.9.9; mkdir -p "$REL"
+tar -czf "$REL/papigator-server-9.9.9.tar.gz" --exclude=.git --transform 's,^\.,papigator-server-9.9.9,' .
+(cd "$REL" && echo "0000000000000000000000000000000000000000000000000000000000000000  papigator-server-9.9.9.tar.gz" > SHA256SUMS)
+python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/rel >/dev/null 2>&1 &
+HTTP=$!
+for _ in $(seq 1 20); do curl -fs http://127.0.0.1:8765/ >/dev/null && break; sleep 0.5; done
+before=$(stat -c %Y /opt/papigator/server)
+if PAPIGATOR_VERSION=9.9.9 PAPIGATOR_DOWNLOAD=http://127.0.0.1:8765 bash proxmox/install.sh > /tmp/bad.log 2>&1; then
+  echo "install.sh accepted a wrong checksum"; exit 1
+fi
+grep -q "checksum of papigator-server-9.9.9.tar.gz does not match" /tmp/bad.log
+test "$(stat -c %Y /opt/papigator/server)" = "$before"
+(cd "$REL" && sha256sum papigator-server-9.9.9.tar.gz > SHA256SUMS)
+PAPIGATOR_VERSION=9.9.9 PAPIGATOR_DOWNLOAD=http://127.0.0.1:8765 bash proxmox/install.sh | tee /tmp/good.log
+grep -q "Checksum OK" /tmp/good.log
+kill $HTTP
+
 test -x /usr/local/sbin/papigator-update
 test "$(stat -c '%U:%G %a' /etc/papigator.env)" = "root:papigator 640"
 test "$(stat -c '%U' /var/lib/papigator)" = papigator

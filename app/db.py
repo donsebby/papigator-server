@@ -235,6 +235,10 @@ def init_db() -> None:
             con.execute("ALTER TABLE documents ADD COLUMN ext_link_id INTEGER")
             con.execute("ALTER TABLE documents ADD COLUMN ext_from TEXT")
             con.execute("ALTER TABLE documents ADD COLUMN ext_pending INTEGER NOT NULL DEFAULT 0")
+        # Herkunft (27.12.2026): 'mail' für Anhänge/Text aus dem Mail-Eingang – wie der Briefkasten (ext_link_id) „von
+        # außen“; solche Dokumente haken z. B. keine offene Erstattung selbst ab (apply_refund)
+        if "origin" not in cols:
+            con.execute("ALTER TABLE documents ADD COLUMN origin TEXT")
         # Geld (13.11.2026): Art des Dokuments, Richtung des Betrags, Lastschrift, Rhythmus, § 35a-Anteil – vom LLM,
         # damit Summen ein Vorzeichen haben, Lastschriften keine Frist erzeugen und Verträge auch aus einem Beleg entstehen
         if "doc_kind" not in cols:

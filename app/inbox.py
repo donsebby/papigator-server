@@ -70,8 +70,11 @@ def _rgb(im):
     return im.convert("RGB")
 
 
-# Alle Seiten zusammen höchstens so viele Pixel (≈ 25 Handyfotos à 12 MP) – entpackt liegen sie im Speicher
+# Alle Seiten zusammen höchstens so viele Pixel (≈ 25 Handyfotos à 12 MP). Seit 27.12.2026 wird Seite für Seite
+# umgewandelt – im Speicher liegt nur noch die größte Seite (vorher alle zusammen, bis ~900 MB bei 300 MP).
 MAX_TOTAL_PIXELS = 300_000_000
+# Eine einzelne Seite höchstens so groß (48-MP-Handyfoto, A4 mit 600 dpi ≈ 35 MP passen; ≈ 180 MB entpackt)
+MAX_PAGE_PIXELS = 60_000_000
 
 
 MAX_FRAMES = 200
@@ -99,24 +102,38 @@ def images_to_pdf(srcs: list[Path], max_pixels: int | None = None) -> Path:
             for k in range(n):
                 if k:
                     im.seek(k)
-                total += im.size[0] * im.size[1]
+                page = im.size[0] * im.size[1]
+                if page > MAX_PAGE_PIXELS:
+                    raise TooManyPixels(f"Seite mit {page} Pixeln")
+                total += page
                 if total > limit:
                     raise TooManyPixels(f"{total} Pixel")
-    frames = []
-    for src in srcs:
-        with Image.open(src) as im:
-            try:
-                while True:
-                    frames.append(_rgb(im).copy())
-                    im.seek(im.tell() + 1)
-            except EOFError:
-                pass
-    out = temp_path(".pdf")
     # Feste Zeitstempel und kein Titel: dasselbe Foto ergibt dieselbe PDF – sonst erkennte die Dubletten-Prüfung (SHA-256) es nicht
     fixed = time.gmtime(0)
-    frames[0].save(out, "PDF", save_all=True, append_images=frames[1:], resolution=300,
-                   creationDate=fixed, modDate=fixed, title="")
-    return out
+    opts = {"save_all": True, "resolution": 300, "creationDate": fixed, "modDate": fixed, "title": ""}
+    pages: list[Path] = []
+    try:
+        for src in srcs:                 # jede Seite einzeln als PDF – nur sie liegt entpackt im Speicher
+            with Image.open(src) as im:
+                for k in range(getattr(im, "n_frames", 1)):
+                    im.seek(k)
+                    pages.append(temp_path(".pdf"))
+                    _rgb(im).save(pages[-1], "PDF", **opts)
+        out = temp_path(".pdf")
+        if len(pages) == 1:              # ein Bild: Ergebnis wie bisher Byte für Byte (Dubletten bleiben erkennbar)
+            shutil.move(pages.pop(), out)
+            return out
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        for pg in pages:
+            writer.append(str(pg))
+        writer.add_metadata({"/Producer": "Papigator"})
+        with open(out, "wb") as f:
+            writer.write(f)
+        return out
+    finally:
+        for pg in pages:
+            pg.unlink(missing_ok=True)
 
 
 def _image_to_pdf(src: Path) -> Path:

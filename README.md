@@ -479,6 +479,7 @@ Run both under a process manager of your choice (e.g. two systemd units).
 `papigator` service user, the latest release in `/opt/papigator`, data in `/var/lib/papigator`, backups in
 `/var/backups/papigator`, a generated `/etc/papigator.env` and the systemd units `papigator` (port 8000) and
 `papigator-share` (port 8001, off until you enable it). Run it again – or `papigator-update` – to update.
+The source package of each release is checked against the release's `SHA256SUMS` before anything is installed.
 
 On a **Proxmox VE** host, `proxmox/papigator.sh` creates an unprivileged Debian 13 container (2 cores, 2 GB RAM,
 16 GB disk, DHCP – change with `CT_*` variables, see the top of the script), runs the installer inside and

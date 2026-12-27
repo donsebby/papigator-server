@@ -21,7 +21,10 @@
 #   pct exec <ID> -- papigator-update
 set -euo pipefail
 
-RAW=${PAPIGATOR_RAW:-https://raw.githubusercontent.com/donsebby/papigator-server/main/proxmox}
+# install.sh comes from the latest release (checked against its SHA256SUMS), not from the main branch;
+# releases before 2026.12.27 have no such files – then main, as before
+RAW=${PAPIGATOR_RAW:-https://github.com/donsebby/papigator-server/releases/latest/download}
+FALLBACK=https://raw.githubusercontent.com/donsebby/papigator-server/main/proxmox
 
 say() { printf '\033[1;32m»\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -47,8 +50,24 @@ pct status "$CT_ID" >/dev/null 2>&1 && die "container $CT_ID already exists – 
 
 # Installer first, so a typo in PAPIGATOR_RAW fails before anything is created
 INSTALLER=$(mktemp)
-trap 'rm -f "$INSTALLER"' EXIT
-curl -fsSL "$RAW/install.sh" -o "$INSTALLER" || die "could not download $RAW/install.sh"
+SUMS=$(mktemp)
+trap 'rm -f "$INSTALLER" "$SUMS"' EXIT
+if curl -fsSL "$RAW/install.sh" -o "$INSTALLER" 2>/dev/null; then
+  if curl -fsSL "$RAW/SHA256SUMS" -o "$SUMS" 2>/dev/null; then
+    WANT=$(awk '$2 == "install.sh" || $2 == "*install.sh" {print $1}' "$SUMS")
+    [ -n "$WANT" ] && [ "$WANT" = "$(sha256sum "$INSTALLER" | cut -d' ' -f1)" ] \
+      || die "install.sh does not match the release's SHA256SUMS – nothing created"
+  elif [ -z "${PAPIGATOR_RAW:-}" ]; then
+    die "the latest release has install.sh but no SHA256SUMS – nothing created"
+  else
+    say "No SHA256SUMS next to $RAW/install.sh – using it unchecked (PAPIGATOR_RAW)"
+  fi
+elif [ -z "${PAPIGATOR_RAW:-}" ]; then
+  say "The latest release has no installer files yet – using the main branch"
+  curl -fsSL "$FALLBACK/install.sh" -o "$INSTALLER" || die "could not download $FALLBACK/install.sh"
+else
+  die "could not download $RAW/install.sh"
+fi
 
 # Template for this host's CPU: the index also lists arm64 builds, and "arm64" sorts after "amd64"
 ARCH=$(dpkg --print-architecture)
@@ -92,7 +111,7 @@ if ! pct start "$CT_ID"; then
   die "container $CT_ID did not start and was removed again"
 fi
 # from here on the container stays on failure (to look inside); this says how to remove it
-trap 'rc=$?; rm -f "$INSTALLER"; if [ $rc != 0 ]; then echo "Remove the unfinished container with: pct stop $CT_ID; pct destroy $CT_ID --purge" >&2; fi' EXIT
+trap 'rc=$?; rm -f "$INSTALLER" "$SUMS"; if [ $rc != 0 ]; then echo "Remove the unfinished container with: pct stop $CT_ID; pct destroy $CT_ID --purge" >&2; fi' EXIT
 
 say "Waiting for the network …"
 for _ in $(seq 1 60); do

@@ -115,6 +115,28 @@ def test_refund_open_until_statement_contains_amount(admin):
     assert _apply(k, {"kind": "Rechnung", "amount": 40.0})["refund_state"] is None
 
 
+
+def test_refund_not_closed_by_documents_from_outside(admin):
+    """Briefkasten und Mail-Eingang kann jeder beschicken – solche Dokumente haken keine Erstattung ab (27.12.2026)."""
+    bill = admin.upload("Liquidation nach GOÄ, Dr. Muster, Betrag 77,10 €", "Arztrechnung").json()["id"]
+    _apply(bill, {"kind": "Rechnung", "amount": 77.10})
+    text = "Leistungsabrechnung Ihrer Krankenversicherung: Rechnung 77,10 € erstattet"
+    for col, val in (("origin", "mail"), ("ext_link_id", 1)):
+        stmt = admin.upload(text, f"Abrechnung {col}").json()["id"]
+        with connect() as con:
+            con.execute(f"UPDATE documents SET {col}=? WHERE id=?", (val, stmt))
+        _apply(stmt, {"kind": "Abrechnung"})
+        assert [i["document_id"] for i in _items(admin, "refund")] == [bill]
+    # eine Arztrechnung aus der Mail wird trotzdem als offene Erstattung erkannt
+    mailed = admin.upload("Liquidation nach GOÄ, Dr. Beispiel, Betrag 12,30 €", "Arztrechnung Mail").json()["id"]
+    with connect() as con:
+        con.execute("UPDATE documents SET origin='mail' WHERE id=?", (mailed,))
+    assert _apply(mailed, {"kind": "Rechnung", "amount": 12.30})["refund_state"] == "open"
+    # selbst abgelegt: hakt ab wie bisher
+    own = admin.upload(text, "Abrechnung selbst").json()["id"]
+    _apply(own, {"kind": "Abrechnung"})
+    assert [i["document_id"] for i in _items(admin, "refund")] == [mailed]
+
 def test_price_increase_needs_stable_new_amount():
     def pays(amounts, kind="rechnung"):
         start = dt.date(2025, 1, 15)

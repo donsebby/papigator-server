@@ -252,7 +252,7 @@ def _import_bytes(data: bytes, name: str, owner_id: int, title: str | None, text
     try:
         if suffix in IMAGE_EXT:
             pdf = _image_to_pdf(tmp)
-        return import_pdf(pdf, owner_id, name, title=title, text=text)
+        return import_pdf(pdf, owner_id, name, title=title, text=text, fields={"origin": "mail"})
     except HTTPException as e:
         if e.status_code == 409:
             log.info("Mail: Anhang schon vorhanden")

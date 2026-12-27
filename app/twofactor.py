@@ -23,7 +23,7 @@ import struct
 import time
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import security
@@ -173,8 +173,10 @@ def setup(body: PasswordIn, user: User = Depends(current_user)):
 
 
 @router.post("/auth/2fa/enable")
-def enable(body: CodeIn, user: User = Depends(current_user)):
-    """Schritt 2: Code aus der App bestätigt das Geheimnis – ab jetzt gilt es. Wiederherstellungscodes nur jetzt."""
+def enable(body: CodeIn, request: Request, user: User = Depends(current_user)):
+    """Schritt 2: Code aus der App bestätigt das Geheimnis – ab jetzt gilt es. Wiederherstellungscodes nur jetzt.
+    Andere Geräte werden abgemeldet (27.12.2026): sie hatten sich ohne Code angemeldet – gerade die Sitzung eines
+    Angreifers, gegen den man den Schutz einschaltet, bliebe sonst bestehen. Dieses Gerät bleibt angemeldet."""
     with connect() as con:
         row = _own_row(con, user)
         if row["totp_secret"]:
@@ -188,7 +190,9 @@ def enable(body: CodeIn, user: User = Depends(current_user)):
         con.execute("UPDATE users SET totp_secret=?, totp_last=?, totp_pending=NULL WHERE id=?",
                     (row["totp_pending"], step, user.id))
         codes = _new_recovery(con, user.id)
-    log.info("Nutzer %s: Zwei-Faktor-Anmeldung eingeschaltet", user.id)
+        con.execute("DELETE FROM sessions WHERE user_id=? AND token<>?",
+                    (user.id, security.token_hash(_request_token(request))))
+    log.info("Nutzer %s: Zwei-Faktor-Anmeldung eingeschaltet, andere Geräte abgemeldet", user.id)
     return {"enabled": True, "recovery_codes": codes}
 
 
@@ -215,6 +219,11 @@ def new_recovery(body: PasswordIn, user: User = Depends(current_user)):
             raise HTTPException(400, "Zwei-Faktor-Anmeldung ist aus")
         _need_password(row, body.password)
         return {"recovery_codes": _new_recovery(con, user.id)}
+
+
+def _request_token(request: Request) -> str:
+    h = request.headers.get("authorization") or ""
+    return h[7:].strip() if h.lower().startswith("bearer ") else (request.cookies.get("papigator_token") or "")
 
 
 def _clear(con, user_id: int) -> None:

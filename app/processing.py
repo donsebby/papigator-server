@@ -1195,14 +1195,20 @@ def apply_service(con, doc_id: int, data: dict) -> None:
 
 def apply_refund(con, doc_id: int) -> None:
     """Arztrechnungen nach GOÄ/GOZ (Privatpatient): „Erstattung offen“. Kommt später eine Leistungsabrechnung oder ein
-    Beihilfebescheid, in dem der Rechnungsbetrag steht, gilt sie als erstattet. Ohne KI – nur Text und Betrag."""
-    row = con.execute("SELECT owner_id, doc_kind, amount, text, refund_state, document_date FROM documents WHERE id=?",
+    Beihilfebescheid, in dem der Rechnungsbetrag steht, gilt sie als erstattet. Ohne KI – nur Text und Betrag.
+    Abhaken nur durch selbst abgelegte Dokumente (27.12.2026): was von außen kommt (Briefkasten-Link, Mail-Eingang),
+    kann jeder schicken – ein solcher Brief mit „Erstattung“ und dem Betrag ließ offene Erstattungen sonst verschwinden.
+    Die Erstattung bleibt dann in „Im Blick“, bis man sie selbst abhakt."""
+    row = con.execute("SELECT owner_id, doc_kind, amount, text, refund_state, document_date, ext_link_id, origin "
+                      "FROM documents WHERE id=?",
                       (doc_id,)).fetchone()
     if not row:
         return
     text = row["text"] or ""
     if row["refund_state"] is None and row["doc_kind"] == "rechnung" and row["amount"] and _GOAE.search(text):
         con.execute("UPDATE documents SET refund_state='open' WHERE id=?", (doc_id,))
+        return
+    if row["ext_link_id"] is not None or row["origin"] == "mail":
         return
     if row["doc_kind"] != "rechnung" and _REFUND_DOC.search(text) and not _GOAE.search(text):
         # nur Rechnungen, die nicht jünger sind als die Abrechnung (die erstattet, was vorher kam)

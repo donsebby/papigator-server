@@ -92,6 +92,8 @@ def test_signature_logo_is_not_a_document(admin, box):
     ]), _mail("Foto vom Beleg", [("IMG_1234.png", _png(1200, 1600), "image", "png", "inline")])])
     mail.check("Test")
     assert titles(admin) == ["IMG_1234.png", "rechnung.pdf"]
+    with connect() as con:                  # Herkunft gemerkt (27.12.2026): Mail zählt wie der Briefkasten als „von außen“
+        assert {r[0] for r in con.execute("SELECT origin FROM documents")} == {"mail"}
 
 
 def test_encrypted_pdf_is_rejected_with_reason(admin):

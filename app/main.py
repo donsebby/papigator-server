@@ -572,7 +572,7 @@ def remove_share(user_id: int, user: User = Depends(current_user)):
 
 # ---------- Documents ----------
 
-IMPORT_FIELDS = {"document_date", "sender", "doc_kind", "llm_status", "text_source"}
+IMPORT_FIELDS = {"document_date", "sender", "doc_kind", "llm_status", "text_source", "origin"}
 
 
 def import_pdf(pdf_path: Path, owner_id: int, original_name: str, title: Optional[str] = None,

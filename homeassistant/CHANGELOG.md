@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.12.27
+
+- Two-factor sign-in: turning it on signs out your other devices (they had signed in without a code). The device you
+  turn it on with stays signed in
+- Photos and scans from mail, upload boxes and the inbox folder are converted page by page – only one page is held in
+  memory at a time (before: all pages together, up to about 900 MB). A single page may have at most 60 megapixels
+- Refunds (GOÄ/GOZ doctor's bills): a statement that arrives by mail or through an upload box no longer marks an open
+  refund as done by itself – anyone can send those. It stays under "Keep an eye on" until you tick it off. Statements
+  you add yourself still close it automatically
+- Debian/Proxmox installer: releases now carry the source package, the installer and a SHA256SUMS file. `install.sh`
+  installs only if the download matches its checksum, and `papigator.sh` takes `install.sh` from the latest release
+  instead of the main branch
+
 ## 2026.12.16
 
 - Today: admins see a warning when the data or backup folder runs low on disk space (under 2 GB or 5 % free).
