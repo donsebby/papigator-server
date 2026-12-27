@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Papigator in a new LXC container on Proxmox VE (Debian 13, without Docker). Run on the Proxmox host as root:
 #
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/donsebby/papigator-server/main/proxmox/papigator.sh)"
+#   bash -c "$(curl -fsSL https://github.com/donsebby/papigator-server/releases/latest/download/papigator.sh)"
 #
 # Asks once before creating anything. Defaults can be changed with environment variables, e.g.
 #   CT_ID=130 CT_STORAGE=local-zfs CT_NET="ip=192.0.2.20/24,gw=192.0.2.1" bash papigator.sh

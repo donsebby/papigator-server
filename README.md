@@ -486,7 +486,7 @@ On a **Proxmox VE** host, `proxmox/papigator.sh` creates an unprivileged Debian 
 prints the address and the setup token. It asks once before creating anything. As root on the host:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/donsebby/papigator-server/main/proxmox/papigator.sh)"
+bash -c "$(curl -fsSL https://github.com/donsebby/papigator-server/releases/latest/download/papigator.sh)"
 ```
 
 Update later with `pct exec <ID> -- papigator-update`.
