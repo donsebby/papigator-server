@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.30
+
+- "What's new" cards for the iPhone/iPad app 1.0.6
+- Analyze again: if someone changed fields or tags by hand, you can now keep those changes – the AI only fills in the
+  rest (before: it replaced everything without asking)
+- Deadlines show the line of the letter they come from, so you can check them at a glance
+- A sender you cleared by hand stays empty (before: it could be filled in again on servers without AI)
+- Updated Python packages
+
 ## 2026.12.27
 
 - Two-factor sign-in: turning it on signs out your other devices (they had signed in without a code). The device you

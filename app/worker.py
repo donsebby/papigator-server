@@ -98,7 +98,8 @@ def ocr_one(doc_id: int) -> None:
                 "ELSE 'pending' END WHERE id=?",
                 (text, source, pages, doc_id),
             )
-            processing.apply_rules(con, doc_id, text)
+            if "tags" not in processing.hand_fields(con, doc_id):   # „Meine Änderungen behalten“
+                processing.apply_rules(con, doc_id, text)
         log.info("Dokument %s: Text fertig (%s, %d Seiten)", doc_id, source, pages)
         _wake_llm.set()
     except Exception as e:

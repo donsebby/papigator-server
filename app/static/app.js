@@ -3625,6 +3625,9 @@ function fillDue(d) {
   $("#m-due-done-row").title = d.due_last_done ? tr("zuletzt erledigt {date}", { date: fmtDate(d.due_last_done) }) : "";
   $("#m-due-rep").classList.toggle("hidden", !has || !d.due_repeat);
   $("#m-due-ics").classList.toggle("hidden", !has);
+  // Wo die Frist im Brief steht, zum Vergleichen (leer: von Hand eingetragen oder älterer Stand)
+  $("#m-due-src").textContent = has && d.due_source ? tr("im Brief: {line}", { line: d.due_source }) : "";
+  $("#m-due-src").classList.toggle("hidden", !has || !d.due_source);
   $("#m-due-ics").href = `/documents/${d.id}/due.ics`;
   const n = has && !d.due_done ? dueDays(d) : null;
   const box = $("#m-due-box");
@@ -3864,10 +3867,23 @@ $("#delete-btn").onclick = async () => {
   await api(`/documents/${state.current.id}`, { method: "DELETE" });
   toast(tr("Im Papierkorb")); closeDetail();
 };
+async function reprocessDoc(keep) {
+  const id = state.current?.id;
+  if (!id) return;
+  try { await api(`/documents/${id}/reprocess${keep ? "?keep_hand=true" : ""}`, { method: "POST" }); }
+  catch (e) { return toast(tr("Fehler: {msg}", { msg: e.message })); }
+  toast(tr("Wird erneut analysiert")); closeDetail();
+}
 $("#reprocess-btn").onclick = async () => {
   await saver.chain;
-  await api(`/documents/${state.current.id}/reprocess`, { method: "POST" });
-  toast(tr("Wird erneut analysiert")); closeDetail();
+  // Von Hand Geändertes nicht still überschreiben: erst fragen (30.12.2026)
+  if (state.current?.has_hand_edits) showDialog($("#reprocess-dialog")); else reprocessDoc(false);
+};
+for (const [id, keep] of [["#rp-keep", true], ["#rp-all", false]]) $(id).onclick = () => {
+  const d = $("#reprocess-dialog");
+  // Erst, wenn der Dialog wirklich zu ist (Verlauf) – sonst nähme closeDetail dessen Zurück-Schritt
+  d.addEventListener("close", () => setTimeout(() => reprocessDoc(keep), 0), { once: true });
+  d.close();
 };
 $("#back-btn").onclick = () => history.back();
 

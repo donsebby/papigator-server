@@ -960,7 +960,8 @@ def sender_title_without_ai(con, doc_id: int, known: dict | None = None) -> bool
         return False
     sender = row[1]
     changed = False
-    if not (sender or "").strip():
+    hand = hand_fields(con, doc_id)
+    if not (sender or "").strip() and "sender" not in hand:   # von Hand geleert bleibt leer
         ks = known.get(row[0]) if known is not None else None
         if ks is None:
             ks = KnownSenders(con, row[0])
@@ -972,7 +973,7 @@ def sender_title_without_ai(con, doc_id: int, known: dict | None = None) -> bool
             ks.add(sender)
             tags_from_sender(con, doc_id)
             changed = True
-    if sender and plain_title(row[3], row[4]):
+    if sender and plain_title(row[3], row[4]) and "title" not in hand:
         r = con.execute("SELECT value FROM settings WHERE key='llm_language'").fetchone()   # init_db: ohne Row
         lang = config._language(r[0] if r else config.LANGUAGE)
         title = sender + (" · " + _title_date(row[5], lang) if row[5] else "")
@@ -988,7 +989,8 @@ def tags_from_sender(con, doc_id: int) -> int:
     row = con.execute("SELECT owner_id, sender FROM documents WHERE id=?", (doc_id,)).fetchone()
     if not row or not (row[1] or "").strip():
         return 0
-    if con.execute("SELECT 1 FROM document_tags WHERE document_id=? AND source='user'", (doc_id,)).fetchone():
+    if "tags" in hand_fields(con, doc_id) or con.execute(
+            "SELECT 1 FROM document_tags WHERE document_id=? AND source='user'", (doc_id,)).fetchone():
         return 0   # schon von Hand getaggt: die Auswahl der Person gilt
     prev = [r[0] for r in con.execute(
         "SELECT id FROM documents WHERE owner_id=? AND id!=? AND deleted_at IS NULL AND ext_pending=0 "
@@ -1130,7 +1132,7 @@ def apply_expiry(con, doc_id: int, data: dict) -> None:
     nach dem Ausstellungsdatum liegt – sonst wäre ein Geburtsdatum schnell ein Ablaufdatum."""
     from datetime import date as _date
     row = con.execute("SELECT document_date, text, expires_on FROM documents WHERE id=?", (doc_id,)).fetchone()
-    if not row or row["expires_on"]:
+    if not row or row["expires_on"] or "expires_on" in hand_fields(con, doc_id):
         return
     what = _closed(data.get("expires_what"), EXPIRES)
     exp = _iso_date(data.get("expires_on"))
@@ -1245,7 +1247,7 @@ def apply_return_window(con, doc_id: int, data: dict) -> None:
     if get_setting(con, "return_window", "0") != "1" or data.get("online") is not True or data.get("goods") is not True:
         return
     row = con.execute("SELECT document_date, due_date FROM documents WHERE id=?", (doc_id,)).fetchone()
-    if not row or row["due_date"] or not row["document_date"]:
+    if not row or row["due_date"] or not row["document_date"] or "due_date" in hand_fields(con, doc_id):
         return
     due = (_date.fromisoformat(row["document_date"][:10]) + timedelta(days=14)).isoformat()
     if due >= _date.today().isoformat():
@@ -1312,6 +1314,60 @@ def _relative_due_ok(due: str, doc_date: str | None, text: str) -> bool:
         if abs((d1 - d0).days - days) <= (6 if unit.startswith("monat") else 3):
             return True
     return False
+
+
+# Zeilen, in denen eine Frist wahrscheinlicher steht als im Briefkopf oder in einer Tabelle
+_DUE_LINE = re.compile(r"zahl|fällig|frist|spätestens|\bbis\b|binnen|innerhalb|kündig|widerspr|einreich|überweis|abbuch|einzug|"
+                       r"\bdue\b|\bpay|\bby\b|\buntil\b|deadline|within|no later", re.I)
+
+
+def _clip_to(text: str, hit, width: int = 120) -> str:
+    """Lange Zeilen auf die Umgebung der Fundstelle kürzen. hit(text) sagt, ob die Stelle noch enthalten ist."""
+    if len(text) <= width:
+        return text
+    words = text.split(" ")
+    lo, hi = 0, len(words) - 1                # letztes Wort, ab dem die Stelle noch ganz drin ist
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if hit(" ".join(words[mid:])) else (lo, mid - 1)
+    start, lo, hi = lo, lo + 1, len(words)    # und das erste Wort danach, mit dem sie vollständig ist
+    while lo < hi:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if hit(" ".join(words[start:mid])) else (mid + 1, hi)
+    end = lo
+    # abwechselnd davor und danach auffüllen, bis die Breite erreicht ist
+    size = len(" ".join(words[start:end]))
+    while True:
+        grown = False
+        if start > 0 and size + len(words[start - 1]) + 1 <= width:
+            start -= 1; size += len(words[start]) + 1; grown = True
+        if end < len(words) and size + len(words[end]) + 1 <= width:
+            size += len(words[end]) + 1; end += 1; grown = True
+        if not grown:
+            break
+    return ("… " if start > 0 else "") + " ".join(words[start:end]) + (" …" if end < len(words) else "")
+
+
+def due_source(text: str | None, due: str | None, doc_date: str | None = None) -> str | None:
+    """Wo die Frist im Brief steht („Zahlbar bis 14.12.2026“ oder „innerhalb von 14 Tagen“) – zum Vergleichen, wie beim
+    Bezahlen. None, wenn sie so nicht im Text steht (von Hand eingetragen, wiederkehrend weitergerückt)."""
+    if not text or not due:
+        return None
+    due, doc_date = str(due)[:10], str(doc_date)[:10] if doc_date else None
+    exact = lambda s: date_in_text(due, s, allow_month=False)          # noqa: E731
+    near = lambda s: _relative_due_ok(due, doc_date, s)                # noqa: E731
+    lines = [ln for ln in (re.sub(r"\s+", " ", x).strip() for x in text.splitlines()) if ln]
+    for hit in (exact, near):
+        if not hit(text):
+            continue
+        found = [ln for ln in lines if hit(ln)]
+        if not found:                          # umbrochen („innerhalb von 14“ / „Tagen“): zwei Zeilen zusammen
+            found = [p for p in (f"{a} {b}" for a, b in zip(lines, lines[1:])) if hit(p)]
+        # Ist die Frist zugleich das Briefdatum, hilft nur eine Zeile, die von einer Frist spricht
+        best = next((ln for ln in found if _DUE_LINE.search(ln)), found[0] if found and due != doc_date else None)
+        if best:
+            return _clip_to(best, hit)
+    return None
 
 
 # 16 % Mehrwertsteuer galt seit 2007 nur von Juli bis Dezember 2020 (Corona-Senkung). Eine Rechnung mit 16 % und einem
@@ -1636,6 +1692,12 @@ def mark_hand_fields(con, doc_id: int, names) -> None:
     con.execute("UPDATE documents SET hand_fields=? WHERE id=?", (",".join(sorted(names)) or None, doc_id))
 
 
+def tags_by_hand(con, doc_id: int) -> bool:
+    """Hat jemand die Tags dieses Dokuments geändert (Verlauf)?"""
+    return con.execute("SELECT 1 FROM document_history WHERE document_id=? AND field='tags' AND actor='user' LIMIT 1",
+                       (doc_id,)).fetchone() is not None
+
+
 def apply_llm(con, doc_id: int, data: dict, allowed: set[str] | None = None) -> None:
     """allowed: wenn gesetzt, werden nur Tags daraus (case-insensitive) übernommen."""
     fields = money_fields(data)
@@ -1703,7 +1765,9 @@ def apply_llm(con, doc_id: int, data: dict, allowed: set[str] | None = None) -> 
         con.execute(f"UPDATE documents SET {sets} WHERE id=?", (*fields.values(), doc_id))
     apply_extras(con, doc_id, data)
     apply_return_window(con, doc_id, data)
-    for name in data.get("tags") or []:
+    # „tags“ steht nur nach „Neu erkennen“ mit „Meine Änderungen behalten“ in hand_fields (main.reprocess): sonst käme ein
+    # von Hand entfernter Tag gleich wieder
+    for name in [] if "tags" in hand else data.get("tags") or []:
         name = str(name).strip()[:40]
         if not name:
             continue

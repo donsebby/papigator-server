@@ -1974,6 +1974,46 @@ def test_amount_is_shown_formatted_in_detail(page):
     page.evaluate(f"fetch('/documents/{doc_id}', {{ method: 'DELETE' }})")
 
 
+def test_reprocess_asks_before_replacing_hand_edits(page):
+    """Neu erkennen (30.12.2026): ohne Handarbeit sofort, sonst erst die Frage „Meine Änderungen behalten“."""
+    doc_id = _upload(page, "Abfallbescheid")                            # ohne Datum: das wäre schon Handarbeit
+    page.reload()
+    calls = []
+    # nur mitschreiben, nicht wirklich neu erkennen
+    page.route("**/documents/*/reprocess*", lambda r: (calls.append(r.request.url), r.fulfill(json={"ok": True})))
+
+    def open_doc():
+        page.fill("#search", "Abfallbescheid")
+        page.locator(".card", has_text="Abfallbescheid").first.click()
+        shown(page, "#detail")
+
+    open_doc()
+    page.click("#reprocess-btn")
+    shown(page, "#main")
+    assert len(calls) == 1 and "keep_hand" not in calls[0]
+    _patch(page, doc_id, {"sender": "Stadt Musterstadt"})
+    page.reload()
+    open_doc()
+    page.click("#reprocess-btn")
+    shown(page, "#reprocess-dialog")
+    assert len(calls) == 1                                             # erst fragen
+    page.click("#reprocess-dialog [data-close]")
+    hidden(page, "#reprocess-dialog")
+    shown(page, "#detail")
+    page.click("#reprocess-btn")
+    page.click("#rp-keep")
+    shown(page, "#main")
+    assert len(calls) == 2 and calls[1].endswith("?keep_hand=true")
+    open_doc()
+    page.click("#reprocess-btn")
+    page.click("#rp-all")
+    shown(page, "#main")
+    assert len(calls) == 3 and "keep_hand" not in calls[2]
+    page.unroute("**/documents/*/reprocess*")
+    page.fill("#search", "")
+    page.evaluate(f"fetch('/documents/{doc_id}', {{ method: 'DELETE' }})")
+
+
 def test_phone_width_settings_switch_money_bars_and_long_words(page):
     """390 px: Umschalter „Startansicht“ bricht um (Gleiter in der richtigen Zeile), Geld-Balken behalten Breite,
     lange Wörter sprengen keine Kachel."""

@@ -323,6 +323,7 @@
           <label id="m-due-assignee-row" class="d-who hidden"><span>Wer?</span><select id="m-due-assignee"></select></label>
           <a id="m-due-ics" class="d-ics hidden" href="#" download title="Zum Kalender (.ics)" aria-label="Zum Kalender (.ics)"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 10h17M8 3v4M16 3v4M12 13v5M9.5 15.5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></a>
         </span>
+        <small id="m-due-src" class="d-pay-src hidden"></small>
       </div>
       <!-- Bezahlen per QR (GiroCode, Server: app/payment.py): nur, wenn im Konto eingeschaltet und der Server zu diesem
            Dokument eine Zahlung findet (sonst 404 – dann nichts). Papigator überweist nichts selbst. -->
@@ -1149,6 +1150,17 @@
       <button type="button" id="pe-restore" class="btn ghost hidden" style="margin-right:auto">Ursprüngliche Seiten zurückholen</button>
       <button type="button" value="cancel" data-close class="btn ghost">Abbrechen</button>
       <button type="button" id="pe-save" class="btn primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="reprocess-dialog" class="share-dialog" aria-labelledby="rp-h">
+  <form method="dialog" class="share-form">
+    <h3 id="rp-h">Text und Tags neu erkennen?</h3>
+    <p class="muted">An diesem Dokument hast du oder jemand anderes etwas von Hand geändert. Soll das so bleiben?</p>
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" value="cancel" data-close class="btn ghost">Abbrechen</button>
+      <button type="button" id="rp-all" class="btn">Alles ersetzen</button>
+      <button type="button" id="rp-keep" class="btn primary">Meine Änderungen behalten</button>
     </div>
   </form>
 </dialog>

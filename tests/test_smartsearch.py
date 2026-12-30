@@ -129,3 +129,22 @@ def test_minus_word_and_since_year(admin):
     admin.patch(f"/documents/{w}", json={"document_date": "2025-03-01"})
     r = admin.get("/search", params={"q": "Stadtwerke seit 2023"}).json()
     assert w in [d["id"] for d in r["documents"]] and "2023" not in [c.get("value") for c in r["chips"]]
+
+
+def test_app_suggestions_find_something(family):
+    """Die App schlägt unter dem Suchfeld eigene Sätze vor (Suggestions.swift, 30.12.2026) – die müssen treffen,
+    ohne dass die Suche etwas lockert."""
+    admin, _ = family
+    today = dt.date.today()
+    pay = _dated(admin, "Abrechnung", (today - dt.timedelta(days=30)).isoformat(), "Gehalt")
+    tax = _dated(admin, "Bescheid", f"{today.year - 1}-05-05", "Steuer")
+    power = _dated(admin, "Abschlag", f"{today.year - 1}-06-01")
+    admin.patch(f"/documents/{power}", json={"sender": "Stadtwerke Musterstadt"})
+    for q, lang, want in [
+        ("Gehalt letzte 6 Monate", "de", pay), ("Gehalt last 6 months", "en", pay),
+        (f"Steuer aus {today.year - 1}", "de", tax), (f"Steuer from {today.year - 1}", "en", tax),
+        ("Alles von Stadtwerke Musterstadt", "de", power), ("Everything from Stadtwerke Musterstadt", "en", power),
+        ("Versicherung", "de", None),
+    ]:
+        r = admin.get("/search", params={"q": q, "lang": lang}).json()
+        assert [d["id"] for d in r["documents"]] == ([want] if want else []) and r["dropped"] == [], q

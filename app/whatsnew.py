@@ -39,6 +39,24 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    # App 1.0.6 ab Build 79: eigene App-Ausgabe wie „2026-12-15“; ältere Apps und das Web bekommen hier nichts
+    {"id": "2026-12-30", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
+        {"anim": "scan", "only": "ios", "ios_since": 79,
+         "de": ("Scannen und weiter", "Du siehst sofort, wann dein Brief sicher abgelegt ist. Titel, Datum und Frist kommen "
+                                      "von selbst dazu – du kannst gleich den nächsten scannen."),
+         "en": ("Scan and move on", "You see right away when your letter is safely filed. Title, date and due date follow by "
+                "themselves – you can scan the next one straight away.")},
+        {"anim": "today", "only": "ios", "ios_since": 79,
+         "de": ("Nur, was neu ist", "Ein Punkt zeigt Dokumente, die seit deinem letzten Besuch dazugekommen sind. Auch die Zahl "
+                                    "an „Heute“ zählt nur noch Neues."),
+         "en": ("Only what's new", "A dot marks documents added since your last visit. The number on “Today” now only counts "
+                "what's new, too.")},
+        {"anim": "pages", "only": "ios", "ios_since": 79,
+         "de": ("Lange drücken", "Lange auf ein Dokument drücken: teilen, in den Kalender eintragen oder in den Papierkorb legen. "
+                                 "In der Übersicht steht dort auch „Auswählen“ für mehrere."),
+         "en": ("Touch and hold", "Touch and hold a document to share it, add it to your calendar or move it to the trash. In the "
+                "overview you'll also find “Select” there, for several at once.")},
+    ]},
     # App 1.0.4 seit 15.12.2026 im Store: eigene App-Ausgabe (wie „2026-12-13“). `ios_since`: ältere Apps (1.0.3) bekommen
     # die Karten nicht; steht sonst nichts an, zeigen sie nichts und merken nichts als gesehen – nach dem Update kommt sie.
     # Web bekommt hier keine Karte und zeigt nichts.
@@ -150,9 +168,9 @@ RELEASES = [
                                "Einschalten in den Einstellungen – und Betrag mit dem Brief vergleichen."),
          "en": ("Pay by QR code", "Invoices with an IBAN show a GiroCode for your banking app. Turn it on in Settings – "
                 "and check the amount against the letter.")},
-        {"anim": "connect", "only": "ios", "de": ("Server findet sich von selbst", "Im Heimnetz zeigt die Anmeldung deinen "
-                                                  "Papigator von allein – oder den QR-Code „App verbinden“ aus dem Web scannen."),
-         "en": ("Your server finds itself", "On your home network, sign-in shows your Papigator on its own – or scan the "
+        {"anim": "connect", "only": "ios", "de": ("Server leicht finden", "Im Heimnetz findet die Anmeldung deinen Papigator – "
+                                                  "oder du scannst den QR-Code „App verbinden“ aus dem Web."),
+         "en": ("Find your server easily", "On your home network, sign-in finds your Papigator – or scan the "
                 "“Connect app” QR code from the web.")},
         {"anim": "qrconnect", "only": "web", "de": ("App verbinden", "Unter Einstellungen zeigt „App verbinden“ einen QR-Code. "
                                                   "Mit dem iPhone scannen – Adresse und Name sind schon eingetragen."),

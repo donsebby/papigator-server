@@ -154,6 +154,17 @@ def serialize(con, row, user: User, hidden: Optional[set] = None) -> dict:
     return d
 
 
+def detail(con, row, user: User) -> dict:
+    """Ein Dokument im Detail (GET und PATCH – die App übernimmt beide Antworten): dazu, was für Listen zu teuer ist."""
+    d = serialize(con, row, user)
+    d["person_hints"] = family.person_hints(con, user, row)   # Empfänger passt zu einer Person ohne deren Tag
+    d["due_source"] = processing.due_source(row["text"], row["due_date"], row["document_date"])
+    # Gibt es Handarbeit, die „Neu erkennen“ überschriebe? Nur dann fragt die App „Meine Änderungen behalten“ (30.12.2026).
+    # Fehlt das Feld (älterer Server), kennt er `keep_hand` nicht und würde es still übergehen.
+    d["has_hand_edits"] = bool(processing.hand_fields(con, row["id"])) or processing.tags_by_hand(con, row["id"])
+    return d
+
+
 def review_reasons(d: dict) -> list[str]:
     """Warum ein Dokument unter „Zu prüfen“ steht (gleiche Regeln wie REVIEW_SQL), für die Anzeige in App und Web."""
     if d.get("deleted_at") or d.get("status") in ("pending", "processing", "tagging"):
@@ -1125,8 +1136,7 @@ def document_kinds(lang: str = "de", scope: Optional[str] = None, user: User = D
 def get_document(doc_id: int, include_text: bool = False, user: User = Depends(current_user)):
     with connect() as con:
         row = get_doc(con, doc_id, user)
-        d = serialize(con, row, user)
-        d["person_hints"] = family.person_hints(con, user, row)   # Empfänger passt zu einer Person ohne deren Tag
+        d = detail(con, row, user)
         # Seiten entfernt (von Hand oder leere Seiten): die Fassung davor lässt sich zurückholen (08.12.2026)
         d["pages_restorable"] = processing.original_path(doc_id).exists()
         if include_text:
@@ -1295,9 +1305,7 @@ def update_document(doc_id: int, body: DocumentUpdate, user: User = Depends(curr
             replace_tags(con, doc_id, body.tags, user)
             history.record_tags(con, doc_id, user.id, tags_before)
         row = get_doc(con, doc_id, user)
-        out = serialize(con, row, user)
-        out["person_hints"] = family.person_hints(con, user, row)   # iOS übernimmt die Antwort als neues Detail
-        return out
+        return detail(con, row, user)   # iOS übernimmt die Antwort als neues Detail
 
 
 @app.delete("/documents/{doc_id}", status_code=204)
@@ -1461,13 +1469,19 @@ def get_thumbnail(doc_id: int, user: User = Depends(current_user)):
 
 
 @app.post("/documents/{doc_id}/reprocess")
-def reprocess(doc_id: int, rerun_ocr: bool = False, user: User = Depends(current_user)):
+def reprocess(doc_id: int, rerun_ocr: bool = False, keep_hand: bool = False, user: User = Depends(current_user)):
+    """keep_hand: „Meine Änderungen behalten“ – die KI füllt nur, was niemand von Hand geändert hat (Felder und Tags)."""
     with connect() as con:
         get_doc(con, doc_id, user, edit=True)
         if rerun_ocr:
             con.execute("UPDATE documents SET text=NULL, text_source=CASE WHEN text_source IN ('ocr','ocr_cloud') THEN 'ocr' END WHERE id=?", (doc_id,))
-        # „Neu erkennen“ heißt ausdrücklich: auch von Hand Geändertes darf die KI neu setzen
-        con.execute("UPDATE documents SET status='pending', llm_status=NULL, hand_fields=NULL WHERE id=?", (doc_id,))
+        if keep_hand:
+            if processing.tags_by_hand(con, doc_id):
+                processing.mark_hand_fields(con, doc_id, {"tags"})
+            con.execute("UPDATE documents SET status='pending', llm_status=NULL WHERE id=?", (doc_id,))
+        else:
+            # „Neu erkennen“ heißt ausdrücklich: auch von Hand Geändertes darf die KI neu setzen
+            con.execute("UPDATE documents SET status='pending', llm_status=NULL, hand_fields=NULL WHERE id=?", (doc_id,))
     worker.wake()
     return {"ok": True}
 

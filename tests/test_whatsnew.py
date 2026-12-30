@@ -25,7 +25,7 @@ def test_existing_accounts_get_news_and_app_only_cards(admin):
     ios = admin.get("/whatsnew?client=ios&lang=en").json()
     assert web["mode"] == ios["mode"] == "news"
     # reine App-Karten (hier „Suchen im PDF“) nur in der App, reine Web-Karten (Trennblatt) nur im Web
-    assert "Suchen im PDF" not in {c["title"] for c in web["cards"]} and ios["cards"][0]["title"] == "Search inside PDFs"
+    assert "Suchen im PDF" not in {c["title"] for c in web["cards"]} and "Search inside PDFs" in {c["title"] for c in ios["cards"]}
     assert "separator" in {c["anim"] for c in web["cards"]} and "separator" not in {c["anim"] for c in ios["cards"]}
     assert len(web["cards"]) <= 8 and len(ios["cards"]) <= 8                # neueste zuerst, höchstens 8
     assert ios["cards"][0]["title"] != web["cards"][0]["title"]   # englisch
@@ -51,13 +51,13 @@ def test_edit_pages_card_reaches_app_after_web_release(admin):
         con.execute("UPDATE whatsnew_seen SET seen='2026-12-08'")
     ios = admin.get("/whatsnew?client=ios").json()
     assert ios["mode"] == "news" and [c["title"] for c in ios["cards"]] == [
-        "Suchen im PDF", "Code bei der Anmeldung", "Notizen mit Format", "Seiten bearbeiten"]
+        "Scannen und weiter", "Nur, was neu ist", "Lange drücken", "Suchen im PDF", "Code bei der Anmeldung", "Notizen mit Format", "Seiten bearbeiten"]
     # Web: nur die neue Web-Ausgabe 2026-12-14 (Trennblatt usw.), die App-Karte nicht
     web = [c["title"] for c in admin.get("/whatsnew?client=web").json()["cards"]]
     assert "Seiten bearbeiten" not in web and web[0] == "Stapel auf einmal scannen"
     # „Was ist neu?“ auf Wunsch: im Web die neueste Ausgabe mit Web-Karten, in der App die App-Karte
     assert admin.get("/whatsnew?client=web&show=news").json()["cards"]
-    assert admin.get("/whatsnew?client=ios&show=news").json()["cards"][0]["title"] == "Suchen im PDF"
+    assert admin.get("/whatsnew?client=ios&show=news").json()["cards"][0]["title"] == "Scannen und weiter"
 
 
 def test_demo_only_tour(admin, monkeypatch):
@@ -101,8 +101,9 @@ def test_older_apps_get_pictures_they_know(admin):
     assert anims("Papigator/71 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["scan"]
     assert anims("Papigator/72 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["pages"]
     assert anims("Papigator/74 CFNetwork/1 Darwin/1") == ["search", "twofactor", "notes"]   # App 1.0.4
-    assert anims("Papigator/120 CFNetwork/1 Darwin/1") == ["search", "twofactor", "notes"]
-    assert anims(None) == ["search", "twofactor", "notes"]
+    assert anims("Papigator/78 CFNetwork/1 Darwin/1") == ["search", "twofactor", "notes"]
+    assert anims("Papigator/120 CFNetwork/1 Darwin/1") == ["scan", "today", "pages"]        # App 1.0.6 ab Build 79
+    assert anims(None) == ["scan", "today", "pages"]
     # das Web bleibt unberührt, auch mit fremder Kennung
     assert anims("Papigator/70 CFNetwork/1 Darwin/1", client="web")[0] == "separator"
     # jeder Ersatz ist ein Bild, das es schon vorher gab
@@ -123,5 +124,5 @@ def test_app_104_edition_waits_for_the_update(admin):
     new = admin.get("/whatsnew?client=ios", headers={"User-Agent": "Papigator/74 CFNetwork/1 Darwin/1"}).json()
     assert new["mode"] == "news" and [c["anim"] for c in new["cards"]] == ["search", "twofactor", "notes"]
     assert admin.get("/whatsnew?client=web").json()["cards"] == []
-    en = admin.get("/whatsnew?client=ios&lang=en").json()
+    en = admin.get("/whatsnew?client=ios&lang=en", headers={"User-Agent": "Papigator/78 CFNetwork/1 Darwin/1"}).json()
     assert en["cards"][0]["title"] == "Search inside PDFs" and en["label"] == "December 2026"
