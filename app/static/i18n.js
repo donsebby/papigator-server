@@ -856,6 +856,8 @@ const EN = {
   "Ungültige Seitenangabe": "Invalid page",
   "Drehen nur um 90, 180 oder 270 Grad": "Rotate only by 90, 180 or 270 degrees",
   "Seite nicht gefunden": "Page not found",
+  "Stelle nicht gefunden": "Passage not found",
+  "Gerade beschäftigt – gleich noch einmal versuchen": "Busy right now – try again in a moment",
   "Seiten geändert": "Pages changed",
   "Aufgeteilt in": "Split into",
   "Abgetrennt von": "Split off from",

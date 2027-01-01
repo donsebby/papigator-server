@@ -39,6 +39,19 @@ TOUR = [
 
 # Neueste zuerst
 RELEASES = [
+    # App 1.0.7 ab Build 87: eigene App-Ausgabe; ältere Apps und das Web bekommen hier nichts
+    {"id": "2027-01-01", "label": {"de": "Januar 2027", "en": "January 2027"}, "cards": [
+        {"anim": "search", "only": "ios", "ios_since": 87,
+         "de": ("Die Stelle im Brief", "Die Suche zeigt dir den Ausschnitt aus dem Brief, in dem dein Wort steht. Antippen "
+                                       "öffnet den Brief genau dort."),
+         "en": ("The spot in the letter", "Search shows you the part of the letter that contains your word. Tap it to open "
+                "the letter right there.")},
+        {"anim": "kinds", "only": "ios", "ios_since": 87,
+         "de": ("Eine Suche für alles", "„Rechnungen aus 2026“ – ganze Sätze versteht jetzt auch die Suche unter „Dokumente“, "
+                                        "zusammen mit deinen Filtern."),
+         "en": ("One search everywhere", "“Invoices from 2026” – the search under “Documents” now understands whole sentences "
+                "too, together with your filters.")},
+    ]},
     # App 1.0.6 ab Build 79: eigene App-Ausgabe wie „2026-12-15“; ältere Apps und das Web bekommen hier nichts
     {"id": "2026-12-30", "label": {"de": "Dezember 2026", "en": "December 2026"}, "cards": [
         {"anim": "scan", "only": "ios", "ios_since": 79,
@@ -295,7 +308,9 @@ def whatsnew(client: str = "web", lang: str = "de", show: Optional[str] = None,
         else:
             rel = [r for r in RELEASES if _key(r["id"]) > _key(seen)] or RELEASES[:1]
         cards = [c for r in rel for c in _cards(r["cards"], client, lang, build)][:8]
-        return {"mode": "news", "cards": cards, "release": LATEST, "label": rel[0]["label"][lang]}
+        # Überschrift der neuesten Ausgabe, aus der dieser Client wirklich Karten bekommt (ältere Apps, Web)
+        top = next((r for r in rel if _cards(r["cards"], client, lang, build)), rel[0])
+        return {"mode": "news", "cards": cards, "release": LATEST, "label": top["label"][lang]}
     return {"mode": None, "cards": [], "release": LATEST, "label": None}
 
 

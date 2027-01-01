@@ -42,7 +42,8 @@ def keep_original(doc_id: int) -> None:
 
 
 def remove_files(doc_id: int) -> None:
-    for p in (doc_path(doc_id), thumb_path(doc_id), original_path(doc_id)):
+    words = config.DATA_DIR / "cache" / "words" / f"{doc_id}.json"   # gemerkte Wortpositionen (spot.py)
+    for p in (doc_path(doc_id), thumb_path(doc_id), original_path(doc_id), words):
         p.unlink(missing_ok=True)
 
 

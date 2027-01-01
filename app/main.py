@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 import threading
 
 from . import tagstore, logredact  # noqa: F401  – Tokens und Suchanfragen nicht ins Zugriffs-Log
-from . import ask as askmod, attempts, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, tessdata, worker
+from . import ask as askmod, attempts, auth, backup as backupmod, config, demo, due as duemod, extras, folders, inbox, llm, mail as mailmod, processing, security, smartsearch, spot, tessdata, worker
 from .auth import User, current_user, require_admin
 from .db import connect, refresh_parent_tags, get_setting, init_db, search_where, set_setting
 
@@ -1456,6 +1456,25 @@ def get_file(doc_id: int, download: bool = False, user: User = Depends(current_u
         safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in (row["title"] or f"dokument-{doc_id}"))
         return FileResponse(p, media_type="application/pdf", filename=f"{safe.strip()}.pdf")
     return FileResponse(p, media_type="application/pdf", headers={"Content-Disposition": "inline"})
+
+
+@app.get("/documents/{doc_id}/spot")
+def get_spot(doc_id: int, q: str = Query(..., min_length=1, max_length=300), user: User = Depends(current_user)):
+    """Ausschnitt des Briefs, in dem die Suchwörter stehen, als JPEG; im Header X-Papigator-Spot Seite und markierte
+    Stellen (Anteile der Seite). 404, wenn die Stelle im PDF nicht zu finden ist, 503, wenn der Server gerade beschäftigt ist."""
+    with connect() as con:
+        row = get_doc(con, doc_id, user)
+    p = processing.doc_path(doc_id)
+    if not p.exists():
+        raise HTTPException(404)
+    try:
+        hit = spot.cutout(doc_id, p, q, row["text"] or "")
+    except spot.Busy:
+        raise HTTPException(503, "Gerade beschäftigt – gleich noch einmal versuchen")
+    if not hit:
+        raise HTTPException(404, "Stelle nicht gefunden")
+    return Response(hit[0], media_type="image/jpeg",
+                    headers={"X-Papigator-Spot": _json.dumps(hit[1], separators=(",", ":")), "Cache-Control": "private, no-store"})
 
 
 @app.get("/documents/{doc_id}/thumbnail")

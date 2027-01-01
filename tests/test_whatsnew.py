@@ -51,13 +51,18 @@ def test_edit_pages_card_reaches_app_after_web_release(admin):
         con.execute("UPDATE whatsnew_seen SET seen='2026-12-08'")
     ios = admin.get("/whatsnew?client=ios").json()
     assert ios["mode"] == "news" and [c["title"] for c in ios["cards"]] == [
+        "Die Stelle im Brief", "Eine Suche für alles", "Scannen und weiter", "Nur, was neu ist", "Lange drücken",
+        "Suchen im PDF", "Code bei der Anmeldung", "Notizen mit Format"]                     # höchstens 8, die ältesten fallen weg
+    # … die App 1.0.6 kennt die neue Suche nicht und bekommt dafür noch „Seiten bearbeiten“
+    older = admin.get("/whatsnew?client=ios", headers={"User-Agent": "Papigator/82 CFNetwork/1 Darwin/1"}).json()
+    assert [c["title"] for c in older["cards"]] == [
         "Scannen und weiter", "Nur, was neu ist", "Lange drücken", "Suchen im PDF", "Code bei der Anmeldung", "Notizen mit Format", "Seiten bearbeiten"]
     # Web: nur die neue Web-Ausgabe 2026-12-14 (Trennblatt usw.), die App-Karte nicht
     web = [c["title"] for c in admin.get("/whatsnew?client=web").json()["cards"]]
     assert "Seiten bearbeiten" not in web and web[0] == "Stapel auf einmal scannen"
     # „Was ist neu?“ auf Wunsch: im Web die neueste Ausgabe mit Web-Karten, in der App die App-Karte
     assert admin.get("/whatsnew?client=web&show=news").json()["cards"]
-    assert admin.get("/whatsnew?client=ios&show=news").json()["cards"][0]["title"] == "Scannen und weiter"
+    assert admin.get("/whatsnew?client=ios&show=news").json()["cards"][0]["title"] == "Die Stelle im Brief"
 
 
 def test_demo_only_tour(admin, monkeypatch):
@@ -102,8 +107,10 @@ def test_older_apps_get_pictures_they_know(admin):
     assert anims("Papigator/72 CFNetwork/3826.500.111.2.2 Darwin/25.0.0") == ["pages"]
     assert anims("Papigator/74 CFNetwork/1 Darwin/1") == ["search", "twofactor", "notes"]   # App 1.0.4
     assert anims("Papigator/78 CFNetwork/1 Darwin/1") == ["search", "twofactor", "notes"]
-    assert anims("Papigator/120 CFNetwork/1 Darwin/1") == ["scan", "today", "pages"]        # App 1.0.6 ab Build 79
-    assert anims(None) == ["scan", "today", "pages"]
+    assert anims("Papigator/82 CFNetwork/1 Darwin/1") == ["scan", "today", "pages"]         # App 1.0.6 ab Build 79
+    assert anims("Papigator/86 CFNetwork/1 Darwin/1") == ["scan", "today", "pages"]
+    assert anims("Papigator/87 CFNetwork/1 Darwin/1") == ["search", "kinds"]                # App 1.0.7 ab Build 87
+    assert anims(None) == ["search", "kinds"]
     # das Web bleibt unberührt, auch mit fremder Kennung
     assert anims("Papigator/70 CFNetwork/1 Darwin/1", client="web")[0] == "separator"
     # jeder Ersatz ist ein Bild, das es schon vorher gab

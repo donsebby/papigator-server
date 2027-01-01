@@ -1,5 +1,12 @@
 # Changelog
 
+## 2027.01.01
+
+- "What's new" cards for the iPhone/iPad app 1.0.7
+- Search results can show the passage itself: the server cuts the matching lines out of the original letter and marks
+  the search words (used by the iPhone/iPad app 1.0.7). Scans without a text layer are read once on the first search
+- Updated Python packages
+
 ## 2026.12.30
 
 - "What's new" cards for the iPhone/iPad app 1.0.6
